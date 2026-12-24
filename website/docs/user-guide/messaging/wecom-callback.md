@@ -40,21 +40,22 @@ Hermes supports two WeCom integration modes:
    - Token: Generate a random token (WeCom provides one)
    - EncodingAESKey: Generate a key (WeCom provides one)
 
-### 2. Configure Environment Variables
+### 2. Configure Hermes
 
-Add to your `.env` file:
-
-```bash
-WECOM_CALLBACK_CORP_ID=your-corp-id
-WECOM_CALLBACK_CORP_SECRET=your-corp-secret
-WECOM_CALLBACK_AGENT_ID=1000002
-WECOM_CALLBACK_TOKEN=your-callback-token
-WECOM_CALLBACK_ENCODING_AES_KEY=your-43-char-aes-key
-
-# Optional
-WECOM_CALLBACK_HOST=0.0.0.0
-WECOM_CALLBACK_PORT=8645
+```yaml
+platforms:
+  wecom_callback:
+    enabled: true
+    corp_id: "your-corp-id"
+    agent_id: "1000002"
+    corp_secret: ${WECOM_CALLBACK_CORP_SECRET}
+    token: ${WECOM_CALLBACK_TOKEN}
+    encoding_aes_key: ${WECOM_CALLBACK_ENCODING_AES_KEY}
+    host: "0.0.0.0"   # optional
+    port: 8645        # optional
 ```
+
+Put the 3 secrets in your `.env` file under those names. `config.yaml` reads them only through `${...}`.
 
 ### 3. Start the Gateway
 
@@ -68,7 +69,7 @@ The callback adapter starts an HTTP server on the configured port. WeCom will ve
 
 ## Configuration Reference
 
-Set these in `config.yaml` under `platforms.wecom_callback.extra`, or use environment variables:
+Set these in `config.yaml` under `platforms.wecom_callback`:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
