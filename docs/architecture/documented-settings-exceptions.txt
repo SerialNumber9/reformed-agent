@@ -94,8 +94,6 @@ wrong|website/docs/user-guide/configuration.md|HERMES_STREAM_READ_TIMEOUT
 wrong|website/docs/user-guide/configuration.md|HERMES_STREAM_STALE_TIMEOUT
 wrong|website/docs/user-guide/configuration.md|MESSAGING_CWD
 wrong|website/docs/user-guide/configuration.md|TERMINAL_LOCAL_PERSISTENT
-wrong|website/docs/user-guide/configuration.md|TERMINAL_SANDBOX_DIR
-wrong|website/docs/user-guide/configuration.md|TERMINAL_SCRATCH_DIR
 wrong|website/docs/user-guide/configuration.md|TERMINAL_SSH_KEY
 wrong|website/docs/user-guide/configuration.md|TERMINAL_SSH_PERSISTENT
 wrong|website/docs/user-guide/configuration.md|VERCEL_OIDC_TOKEN

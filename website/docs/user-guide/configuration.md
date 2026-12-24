@@ -114,7 +114,7 @@ For cloud sandboxes such as Modal, Daytona, and Vercel Sandbox, `container_persi
 | **modal** | Modal cloud sandbox | Full (cloud VM) | Ephemeral cloud compute, evals |
 | **daytona** | Daytona workspace | Full (cloud container) | Managed cloud dev environments |
 | **vercel_sandbox** | Vercel Sandbox | Full (cloud microVM) | Cloud execution with snapshot-backed filesystem persistence |
-| **singularity** | Singularity/Apptainer container | Namespaces (--containall) | HPC clusters, shared machines |
+| **singularity** | Singularity/Apptainer container | Singularity defaults | HPC clusters, shared machines |
 
 ### Local Backend
 
@@ -295,24 +295,21 @@ Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Des
 ```yaml
 terminal:
   backend: singularity
-  container_cpu: 1                 # CPU cores
-  container_memory: 5120           # MB
-  container_persistent: true       # Writable overlay persists across sessions
 ```
 
-Set the image path in `~/.reformed-agent/.env` (`terminal.singularity_image` is not read from `config.yaml`):
+Add the image to `~/.reformed-agent/.env`:
 
 ```bash
 SINGULARITY_IMAGE=docker://nikolaik/python-nodejs:python3.11-nodejs20
 ```
 
-**Requirements:** `apptainer` or `singularity` binary in `$PATH`.
+**Requirements:** the `singularity` program in `$PATH`. For Apptainer, set `SINGULARITY_BINARY=apptainer`.
 
-**Image handling:** Docker URLs (`docker://...`) are automatically converted to SIF files and cached. Existing `.sif` files are used directly.
+**Image:** a `.sif` file or an address such as `docker://...`. Hermes passes it to the program unchanged.
 
-**Scratch directory:** Resolved in order: `TERMINAL_SCRATCH_DIR` → `TERMINAL_SANDBOX_DIR/singularity` → `/scratch/$USER/hermes-agent` (HPC convention) → `~/.hermes/sandboxes/singularity`.
+**Isolation:** Hermes adds no isolation options, so the defaults of Singularity apply. They normally make your home folder visible in the container. Do not rely on this backend to protect your files.
 
-**Isolation:** Uses `--containall --no-home` for full namespace isolation without mounting the host home directory.
+**Limits:** each command starts a new container. The settings `container_cpu`, `container_memory`, `container_disk` and `container_persistent` have no effect here.
 
 ### Common Terminal Backend Issues
 
@@ -323,7 +320,7 @@ If terminal commands fail immediately or the terminal tool is reported as disabl
 - **SSH** — Both `TERMINAL_SSH_HOST` and `TERMINAL_SSH_USER` must be set. Hermes logs a clear error if either is missing.
 - **Modal** — Needs `MODAL_TOKEN_ID` env var or `~/.modal.toml`. Run `hermes doctor` to check.
 - **Daytona** — Needs `DAYTONA_API_KEY`. The Daytona SDK handles server URL configuration.
-- **Singularity** — Needs `apptainer` or `singularity` in `$PATH`. Common on HPC clusters.
+- **Singularity** — Needs `SINGULARITY_IMAGE`, and `singularity` in `$PATH` or `SINGULARITY_BINARY`. Common on HPC clusters.
 
 When in doubt, set `terminal.backend` back to `local` and verify that commands run there first.
 
