@@ -7,7 +7,7 @@ description: "Connect Hermes Agent to the Yuanbao enterprise messaging platform 
 # Yuanbao
 
 :::warning Not included
-Reformed Agent does not include a Yuanbao adapter yet. This page describes upstream Hermes Agent.
+Reformed Agent does not include a Yuanbao adapter yet. This page describes upstream Hermes Agent. In Reformed Agent, `/sethome` is not a chat command on any platform. It works only in the terminal, where it saves the home marker that `/handoff` uses.
 :::
 
 Connect Hermes to [Yuanbao](https://yuanbao.tencent.com/), Tencent's enterprise messaging platform. The adapter uses a WebSocket gateway for real-time message delivery and supports both direct (C2C) and group conversations.
@@ -102,7 +102,6 @@ The adapter will connect to the Yuanbao WebSocket gateway, authenticate using HM
 - **Automatic reconnection** — handles WebSocket disconnections with exponential backoff
 - **Group information queries** — retrieve group details and member lists
 - **Sticker/Emoji support** — send TIMFaceElem stickers and emoji in conversations
-- **Auto-sethome** — first user to message the bot is automatically set as the home channel owner
 - **Slow-response notification** — sends a waiting message when the agent takes longer than expected
 
 ## Configuration Options
@@ -128,13 +127,7 @@ Media URLs are automatically validated and downloaded before upload to prevent S
 
 ## Home Channel
 
-Use the `/sethome` command in any Yuanbao chat (DM or group) to designate it as the **home channel**. Scheduled tasks (cron jobs) deliver their results to this channel.
-
-:::tip Auto-sethome
-If no home channel is configured, the first user to message the bot will be automatically set as the home channel owner. If the current home channel is a group chat, the first DM will upgrade it to a direct channel.
-:::
-
-You can also set it manually in `~/.hermes/.env`:
+Scheduled tasks (cron jobs) deliver their results to the **home channel**. Set it in `~/.hermes/.env`:
 
 ```bash
 YUANBAO_HOME_CHANNEL=direct:user_account_id
@@ -142,13 +135,6 @@ YUANBAO_HOME_CHANNEL=direct:user_account_id
 # YUANBAO_HOME_CHANNEL=group:group_code
 YUANBAO_HOME_CHANNEL_NAME="My Bot Updates"
 ```
-
-### Example: Set Home Channel
-
-1. Start a conversation with the bot in Yuanbao
-2. Send the command: `/sethome`
-3. The bot responds: "Home channel set to [chat_name] with ID [chat_id]. Cron jobs will deliver to this location."
-4. Future cron jobs and notifications will be sent to this channel
 
 ### Example: Cron Job Delivery
 
@@ -180,7 +166,6 @@ All standard Hermes commands work on Yuanbao:
 |---------|-------------|
 | `/new` | Start a fresh conversation |
 | `/model [provider:model]` | Show or change the model |
-| `/sethome` | Set this chat as the home channel |
 | `/status` | Show session info |
 | `/help` | Show available commands |
 
@@ -236,8 +221,7 @@ When you ask the bot to create or export a file, it sends the file directly to y
 
 **Fix**:
 1. Verify YUANBAO_HOME_CHANNEL is in correct format
-2. Test with `/sethome` command to auto-detect correct format
-3. Check cron job schedule with `/status`
+2. Check cron job schedule with `/status`
 4. Verify bot has send permissions in the target chat
 
 ### Frequent disconnections
