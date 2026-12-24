@@ -1,25 +1,28 @@
 ---
 sidebar_position: 1
 title: "Messaging Gateway"
-description: "Chat with Reformed Agent from DingTalk, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 11 more platforms — architecture and setup overview"
+description: "Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 14 more platforms — architecture and setup overview"
 ---
 
 # Messaging Gateway
 
-Chat with Reformed Agent from DingTalk, ntfy, Telegram, Weixin, WeCom (through [WeCom Callback](./wecom-callback.md)) or your browser. It also reacts to the Home Assistant device changes you choose. BlueBubbles (iMessage), Discord, Email, Feishu, Matrix, Mattermost, QQ, Signal, Slack, SMS and WhatsApp only send for now: the agent can post there but does not see or answer messages. Reformed Agent has no Google Chat, Microsoft Teams or Yuanbao adapter. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
+Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, Weixin, WeCom (through [WeCom Callback](./wecom-callback.md)) or your browser. It also reacts to the Home Assistant device changes you choose. BlueBubbles (iMessage), Discord, Email, Feishu, [Google Chat](google_chat.md), [LINE](line.md), Matrix, Mattermost, QQ, Signal, Slack, SMS, WhatsApp and [WhatsApp Cloud](whatsapp-cloud.md) only send for now: the agent can post there but does not see or answer messages. Reformed Agent has no Microsoft Teams or Yuanbao adapter. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
 
 For the full voice feature set — including CLI microphone mode, spoken replies in messaging, and Discord voice-channel conversations — see [Voice Mode](/user-guide/features/voice-mode) and [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
 
 ## Platform Comparison
 
-This table describes upstream Hermes Agent. In Reformed Agent the send-only platforms named above receive nothing, and incoming voice messages are not transcribed on any platform.
+The Google Chat, IRC, LINE and WhatsApp Cloud rows describe Reformed Agent. The other rows describe upstream Hermes Agent: in Reformed Agent the send-only platforms named above receive nothing, and it does not transcribe incoming voice messages.
 
 | Platform | Voice | Images | Files | Threads | Reactions | Typing | Streaming |
 |----------|:-----:|:------:|:-----:|:-------:|:---------:|:------:|:---------:|
 | Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Google Chat (send only) | — | — | — | ✅ | — | — | — |
+| LINE (send only) | — | ✅ | — | — | — | — | — |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
+| WhatsApp Cloud (send only) | — | ✅ | — | — | — | — | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | SMS | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
@@ -34,6 +37,7 @@ This table describes upstream Hermes Agent. In Reformed Agent the send-only plat
 | BlueBubbles | — | ✅ | ✅ | — | ✅ | ✅ | — |
 | QQ | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
+| IRC | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
 
@@ -47,6 +51,10 @@ flowchart TB
             dc[Discord]
             wa[WhatsApp]
             sl[Slack]
+            gc[Google Chat]
+            ln[LINE]
+            wac[WhatsApp Cloud]
+            irc[IRC]
             sig[Signal]
             sms[SMS]
             em[Email]
@@ -73,6 +81,10 @@ flowchart TB
     agent --> dc
     agent --> wa
     agent --> sl
+    agent --> gc
+    agent --> ln
+    agent --> wac
+    irc --> store
     agent --> sig
     agent --> sms
     agent --> em
@@ -132,7 +144,6 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 | `/stop` | Stop the running agent |
 | `/approve` | Approve a pending dangerous command |
 | `/deny` | Reject a pending dangerous command |
-| `/sethome` | Set this chat as the home channel |
 | `/compress` | Manually compress conversation context |
 | `/title [name]` | Set or show the session title |
 | `/resume [name]` | Resume a previously named session |
@@ -152,6 +163,8 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 ### Session Persistence
 
 Sessions persist across messages until they reset. The agent remembers your conversation context.
+
+After a reset (`/new`, a reset policy or a gateway restart) the chat starts afresh. The earlier conversation stays in `sessions.db` as a session of its own, and session search can find it from any chat on the same gateway. In the same chat it can be found once the first reply after the reset has been saved. To delete it, take its ID from the search results and run `hermes sessions delete <id>`. If the conversation was compressed, its older turns are stored as separate sessions. Search again after each deletion and delete those IDs too.
 
 ### Reset Policies
 
@@ -190,7 +203,6 @@ MATRIX_ALLOWED_USERS=@alice:matrix.org
 DINGTALK_ALLOWED_USERS=user-id-1
 FEISHU_ALLOWED_USERS=ou_xxxxxxxx,ou_yyyyyyyy
 WECOM_ALLOWED_USERS=user-id-1,user-id-2
-WECOM_CALLBACK_ALLOWED_USERS=user-id-1,user-id-2
 TEAMS_ALLOWED_USERS=aad-object-id-1,aad-object-id-2
 
 # Or allow
@@ -199,6 +211,8 @@ GATEWAY_ALLOWED_USERS=123456789,987654321
 # Or explicitly allow all users (NOT recommended for bots with terminal access):
 GATEWAY_ALLOW_ALL_USERS=true
 ```
+
+On IRC, `IRC_ALLOWED_USERS` only filters senders by `nick!user@host` mask. Also list each nickname in `platforms.irc.allow_from` in `config.yaml`, or set `platforms.irc.group_policy: open` to answer everyone in the channel who matches a mask. See the [IRC guide](irc.md).
 
 ### DM Pairing (Alternative to Allowlists)
 
@@ -258,7 +272,6 @@ When enabled, the bot sends status messages as it works:
 💻 `ls -la`...
 🔍 web_search...
 📄 web_extract...
-🐍 execute_code...
 ```
 
 ## Background Sessions
@@ -320,12 +333,12 @@ Background tasks on messaging platforms are fire-and-forget — you don't need t
 
 ## Restarts
 
-A gateway restart does not lose a reply, short of the attempt cap below. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
+A gateway restart does not lose a reply, short of the attempt cap below and a send that may have arrived. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
 
 - a reply that was ready but not sent is sent, headed 'Reply recovered after a gateway restart:';
 - a turn the restart cut off before it answered gets one notice asking you to send the message again. The turn is not run again, as that could repeat its commands, file writes or messages.
 
-Each send attempt is recorded before it is made, starting with the turn's own live send; a gateway that stops after counting an attempt but before sending still consumes that attempt. Failed recovery sends are retried every minute until delivered or capped, and a record is dropped once 3 attempts have been recorded. Delivery is at least once: a gateway that stops after a send but before deleting the record sends it again on the next start within the cap. A turn that fails deletes its record, as you already got the error. A reply whose own send failed during the turn keeps its own record across later turns in the same chat until a restart sends it.
+Each send attempt is recorded before it is made, starting with the turn's own live send; a gateway that stops after counting an attempt but before sending still consumes that attempt. Failed recovery sends are retried every minute until delivered or capped, and a record is dropped once 3 attempts have been recorded. Delivery is at least once: a gateway that stops after a send but before deleting the record sends it again on the next start within the cap. A reply is not sent again if its send failed but may still have delivered it, such as when the platform gave no answer within an hour or accepted only part of a long reply. A turn that fails deletes its record, as you already got the error. A reply whose own send failed during the turn keeps its own record across later turns in the same chat until a restart sends it.
 
 On Linux and macOS a record whose gateway process is still running (another gateway on the same home, or an old one still finishing a turn) is left to that process, and taken over if that process stops whilst recovery retries or held-record checks are still running; on Linux and macOS a record written before the host last booted is always taken over. On Windows the gateway cannot tell, so it takes over every record a different process wrote.
 
@@ -430,6 +443,10 @@ Each platform has its own toolset:
 - [Weixin Setup (WeChat)](weixin.md)
 - [BlueBubbles Setup (iMessage)](bluebubbles.md)
 - [QQBot Setup](qqbot.md)
+- [IRC Setup](irc.md)
+- [Google Chat Setup (send only)](google_chat.md)
+- [LINE Setup (send only)](line.md)
+- [WhatsApp Cloud Setup (send only)](whatsapp-cloud.md)
 - [Teams Meetings Pipeline](teams-meetings.md)
 - [Open WebUI + API Server](open-webui.md)
 - [Webhooks](webhooks.md)
