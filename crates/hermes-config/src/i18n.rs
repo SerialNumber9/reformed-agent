@@ -442,4 +442,4 @@ fn fill(text: &str, args: &[Arg]) -> Result<String, String> {
 
 #[cfg(test)]
 #[path = "i18n_tests.rs"]
-mod tests;
+pub(crate) mod tests;
