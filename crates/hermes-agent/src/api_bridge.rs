@@ -15,8 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
@@ -490,9 +491,10 @@ impl CodexProvider {
     async fn collect_streaming_response(
         &self,
         resp: reqwest::Response,
+        api_key: &str,
         effective_model: &str,
     ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
+        let mut events = SseEvents::open(resp, api_key).await?;
         let mut content_text = String::new();
         let mut completed_response: Option<Value> = None;
 
@@ -512,7 +514,10 @@ impl CodexProvider {
                     completed_response = json.get("response").cloned();
                 }
                 "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "response failed: {}",
+                        mask_with(&json.to_string(), api_key)
+                    )));
                 }
                 _ => {}
             }
@@ -612,6 +617,7 @@ impl LlmProvider for CodexProvider {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -619,7 +625,7 @@ impl LlmProvider for CodexProvider {
 
         if self.uses_chatgpt_codex_backend() {
             return self
-                .collect_streaming_response(resp, effective_model.as_str())
+                .collect_streaming_response(resp, &api_key, effective_model.as_str())
                 .await;
         }
 
@@ -681,7 +687,7 @@ impl LlmProvider for CodexProvider {
             provider.update_rate_limit(resp.headers());
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);
@@ -743,6 +749,13 @@ impl LlmProvider for CodexProvider {
                             finish_reason: Some("stop".to_string()),
                             usage,
                         });
+                        return;
+                    }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!(
+                            "response failed: {}",
+                            mask_with(&json.to_string(), &api_key)
+                        )));
                         return;
                     }
                     _ => {}
@@ -1175,10 +1188,24 @@ mod tests {
         let sse_url = serve_once(sse_raw).await;
         let resp = reqwest::get(&sse_url).await.unwrap();
         let streamed = provider
-            .collect_streaming_response(resp, "gpt-5")
+            .collect_streaming_response(resp, "test-key", "gpt-5")
             .await
             .unwrap();
         assert!(streamed.message.content.is_none());
+
+        let failed_url = serve_once(
+            b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nevent: response.failed\ndata: {\"error\":\"Bad key made-up-plover-5150\"}\n\n",
+        )
+        .await;
+        let resp = reqwest::get(&failed_url).await.unwrap();
+        let err = provider
+            .collect_streaming_response(resp, "made-up-plover-5150", "gpt-5")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"LLM API error: response failed: {"error":"Bad key ***"}"#
+        );
     }
 }
 

@@ -27,8 +27,9 @@ use hermes_intelligence::supports_vision;
 use crate::sse_buffer::SseEvents;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
@@ -423,6 +424,9 @@ mod generic_redirect_tests;
 
 #[cfg(test)]
 mod codex_redirect_tests;
+
+#[cfg(test)]
+mod error_masking_tests;
 
 #[cfg(test)]
 mod ollama_cloud_tests;

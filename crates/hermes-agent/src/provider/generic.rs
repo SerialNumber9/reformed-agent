@@ -971,7 +971,10 @@ impl LlmProvider for GenericProvider {
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return bounded_completion_response(resp, limit)
+                .await
+                .and_then(|json| parse_openai_response(&json))
+                .map_err(|error| mask_key_in_error(error, &api_key));
         }
         if !resp.status().is_success() {
             let status = resp.status();
@@ -979,6 +982,7 @@ impl LlmProvider for GenericProvider {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -989,7 +993,7 @@ impl LlmProvider for GenericProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json).map_err(|error| mask_key_in_error(error, &api_key))
     }
 
     fn chat_completion_stream(
@@ -1041,7 +1045,7 @@ impl LlmProvider for GenericProvider {
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
             provider.capture_nous_credits_headers(resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);

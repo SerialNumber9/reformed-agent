@@ -360,6 +360,7 @@ impl LlmProvider for OpenRouterProvider {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -369,7 +370,8 @@ impl LlmProvider for OpenRouterProvider {
             .json()
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
-        let parsed = Self::parse_openrouter_response(&resp_json)?;
+        let parsed = Self::parse_openrouter_response(&resp_json)
+            .map_err(|error| mask_key_in_error(error, &api_key))?;
         if let Some(key) = cache_key {
             Self::response_cache_insert(key, &parsed, cache_control.ttl_secs);
         }
@@ -630,6 +632,14 @@ fn parse_openai_response(json: &Value) -> Result<LlmResponse, AgentError> {
         model,
         finish_reason,
     })
+}
+
+/// `error` with the key the request sent masked, since a reply can quote it.
+fn mask_key_in_error(mut error: AgentError, api_key: &str) -> AgentError {
+    if let AgentError::LlmApi(text) = &mut error {
+        *text = mask_with(text, api_key);
+    }
+    error
 }
 
 fn summarize_openai_response_shape(json: &Value) -> String {
