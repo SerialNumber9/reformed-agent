@@ -1,7 +1,7 @@
 ---
 sidebar_position: 1
 title: "Messaging Gateway"
-description: "Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 14 more platforms — architecture and setup overview"
+description: "Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, WeCom Callback, Weixin, webhooks or any OpenAI-compatible frontend via the API server, and send messages to 14 more platforms: architecture and setup overview"
 ---
 
 # Messaging Gateway
@@ -55,6 +55,7 @@ flowchart TB
             ln[LINE]
             wac[WhatsApp Cloud]
             irc[IRC]
+            ntfy[ntfy]
             sig[Signal]
             sms[SMS]
             em[Email]
@@ -85,6 +86,7 @@ flowchart TB
     agent --> ln
     agent --> wac
     irc --> store
+    ntfy --> store
     agent --> sig
     agent --> sms
     agent --> em
