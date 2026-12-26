@@ -71,6 +71,7 @@ The agent can also send with its `send_message` tool, which is off by default. [
 ## How the Adapter Sends
 
 - **Destination:** a WeCom user ID or a group chat ID. An ID of 8 or more characters that starts with `wr`, `ww` or `wm` is treated as a group chat, and any other ID as a user.
+- **Access token:** the gateway asks WeCom for a token once and keeps it until it stops. If messages no longer arrive, restart the gateway.
 
 ## Troubleshooting
 
