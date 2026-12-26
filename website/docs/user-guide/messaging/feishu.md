@@ -81,7 +81,7 @@ The agent can also send with its `send_message` tool, which is off by default. [
 
 - **Destination:** a Feishu chat ID, which starts with `oc_`. The adapter does not accept a user ID or an email address.
 - **Text** is sent as plain text. Markdown symbols appear as written.
-- **Files:** images arrive as images, audio as audio and anything else as a file. A caption follows as a separate text message.
+- **Files:** images arrive as images, audio as audio and anything else as a file. A caption follows as a separate text message, except for an image sent by link, which goes in 1 post with its caption.
 
 ## Troubleshooting
 

@@ -87,7 +87,7 @@ The agent can also send with its `send_message` tool, which is off by default. [
 
 ## How the Adapter Sends
 
-- **Subject:** `Hermes Agent` for a text message, or the caption for a file. You cannot change it in the settings.
+- **Subject:** `Hermes Agent` for a text message, or the caption for a file. A file without a caption uses `Hermes Agent - Attachment`. You cannot change it in the settings.
 - **Files** are sent as attachments.
 
 ## Troubleshooting

@@ -180,7 +180,7 @@ Parallel subagents spawned via `delegate_task(tasks=[...])` share this one conta
 
 ### SSH Backend
 
-Runs commands on a remote server over SSH. Uses ControlMaster for connection reuse (5-minute idle keepalive). Persistent shell is enabled by default — state (cwd, env vars) survives across commands.
+Runs commands on a remote server over SSH.
 
 ```yaml
 terminal:

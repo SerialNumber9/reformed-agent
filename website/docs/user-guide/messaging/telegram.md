@@ -163,7 +163,7 @@ Anything on this list delivered as a native attachment on platforms that support
 
 Reformed Agent gets Telegram messages only by **long polling**: the gateway asks Telegram's servers for new messages. It has no server that receives Telegram webhooks, so the computer must stay on and connected.
 
-Leave `TELEGRAM_WEBHOOK_URL` unset. If you set it without `TELEGRAM_WEBHOOK_SECRET`, the Telegram adapter does not start.
+Leave `TELEGRAM_WEBHOOK_URL` unset. If you set it without `TELEGRAM_WEBHOOK_SECRET`, the gateway does not start.
 
 ## Proxy Support
 

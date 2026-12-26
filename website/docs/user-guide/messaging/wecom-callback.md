@@ -101,7 +101,7 @@ platforms:
 
 Put these keys directly under `platforms.wecom_callback`, not under `extra`. With no allowed users or chats, group messages are ignored and the gateway logs a warning once. A chat ID in `group_allowed_chats` needs the Corp ID in front, as in `ww_corp_a:chat-id`.
 
-No environment variable sets the allowed users for this platform.
+No environment variable covers this platform alone. `GATEWAY_ALLOWED_USERS` and `GATEWAY_ALLOW_ALL_USERS` apply to every platform, including this one.
 
 ## Endpoints
 
@@ -111,7 +111,6 @@ The adapter exposes:
 |--------|------|---------|
 | GET | `/wecom/callback` | URL verification handshake (WeCom sends this during setup) |
 | POST | `/wecom/callback` | Encrypted message callback (WeCom sends user messages here) |
-| GET | `/health` | Health check — returns `{"status": "ok"}` |
 
 ## Encryption
 
