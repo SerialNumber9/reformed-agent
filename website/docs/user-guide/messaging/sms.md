@@ -8,200 +8,93 @@ description: "Send SMS messages from Reformed Agent through Twilio (send only fo
 # SMS Setup (Twilio)
 
 :::warning Send only for now
-Reformed Agent can send SMS messages, such as cron results, but does not receive them: the agent never sees or answers a text. What this page says about incoming texts and the Twilio webhook describes upstream Hermes Agent.
+Reformed Agent can send SMS messages, such as cron results, but does not receive them: the agent never sees or answers a text.
 :::
 
-Hermes connects to SMS through the [Twilio](https://www.twilio.com/) API. People text your Twilio phone number and get AI responses back — same conversational experience as Telegram or Discord, but over standard text messages.
-
-:::info Shared Credentials
-The SMS gateway shares credentials with the optional [telephony skill](/reference/skills-catalog). If you've already set up Twilio for voice calls or one-off SMS, the gateway works with the same `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER`.
-:::
-
----
+This guide assumes that you have already run `reformed setup`. If you use a named profile, edit the files in `~/.reformed-agent/profiles/<name>/` instead, and add `--profile <name>` straight after `reformed` in every command in this guide.
 
 ## Prerequisites
 
-- **Twilio account** — [Sign up at twilio.com](https://www.twilio.com/try-twilio) (free trial available)
-- **A Twilio phone number** with SMS capability
-- **A publicly accessible server** — Twilio sends webhooks to your server when SMS arrives
-- **Webhook runtime** — provided by the Reformed Agent gateway; run `reformed doctor` if platform support is unavailable.
+- **Twilio account:** [sign up at twilio.com](https://www.twilio.com/try-twilio)
+- **A Twilio phone number** that can send SMS
 
----
+You do not need to set a webhook in Twilio, because the gateway receives nothing from it.
 
 ## Step 1: Get Your Twilio Credentials
 
-1. Go to the [Twilio Console](https://console.twilio.com/)
-2. Copy your **Account SID** and **Auth Token** from the dashboard
-3. Go to **Phone Numbers → Manage → Active Numbers** — note your phone number in E.164 format (e.g., `+15551234567`)
+1. Go to the [Twilio Console](https://console.twilio.com/).
+2. Copy your **Account SID** and **Auth Token** from the dashboard.
+3. Go to **Phone Numbers → Manage → Active Numbers** and note your phone number in E.164 format, such as `+15551234567`.
 
----
+## Step 2: Configure Reformed Agent
 
-## Step 2: Configure Hermes
+Merge this into any existing `platforms` section in `~/.reformed-agent/config.yaml`:
 
-### Interactive setup (recommended)
-
-```bash
-hermes gateway setup
+```yaml
+platforms:
+  sms:
+    enabled: true
+    account_sid: ${TWILIO_ACCOUNT_SID}
+    auth_token: ${TWILIO_AUTH_TOKEN}
+    from_number: ${TWILIO_PHONE_NUMBER}
 ```
 
-Select **SMS (Twilio)** from the platform list. The wizard will prompt for your credentials.
-
-### Manual setup
-
-Add to `~/.hermes/.env`:
+Then put the 3 values in `~/.reformed-agent/.env`:
 
 ```bash
 TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 TWILIO_AUTH_TOKEN=your_auth_token_here
 TWILIO_PHONE_NUMBER=+15551234567
-
-# Security: restrict to specific phone numbers (recommended)
-SMS_ALLOWED_USERS=+15559876543,+15551112222
-
-# Optional: set a home channel for cron job delivery
-SMS_HOME_CHANNEL=+15559876543
 ```
 
----
+The optional [telephony skill](/reference/skills-catalog) reads the same 3 variables. The gateway does not read them by itself, so the `config.yaml` block is needed even if the skill already works.
 
-## Step 3: Configure Twilio Webhook
+### Settings
 
-Twilio needs to know where to send incoming messages. In the [Twilio Console](https://console.twilio.com/):
+Put these directly under `platforms.sms`, not under `extra`:
 
-1. Go to **Phone Numbers → Manage → Active Numbers**
-2. Click your phone number
-3. Under **Messaging → A MESSAGE COMES IN**, set:
-   - **Webhook**: `https://your-server:8080/webhooks/twilio`
-   - **HTTP Method**: `POST`
+| Setting | Required | Meaning |
+|---------|----------|---------|
+| `account_sid` | Yes | Twilio Account SID |
+| `auth_token` | Yes | Twilio Auth Token |
+| `from_number` | Yes | The Twilio number that sends, in E.164 format |
+| `provider` | No | `twilio`, which is the default |
 
-:::tip Exposing Your Webhook
-If you're running Hermes locally, use a tunnel to expose the webhook:
+## Step 3: Start the Gateway
 
 ```bash
-# Using cloudflared
-cloudflared tunnel --url http://localhost:8080
-
-# Using ngrok
-ngrok http 8080
+reformed gateway run
 ```
 
-Set the resulting public URL as your Twilio webhook.
-:::
+## Step 4: Send a Message
 
-**Set `SMS_WEBHOOK_URL` to the same URL you configured in Twilio.** This is required for Twilio signature validation — the adapter will refuse to start without it:
+Leave the gateway running. In another terminal, create a job that names the phone number:
 
 ```bash
-# Must match the webhook URL in your Twilio Console
-SMS_WEBHOOK_URL=https://your-server:8080/webhooks/twilio
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver sms:+15559876543
 ```
 
-The webhook port defaults to `8080`. Override with:
+This job runs at 9 am UTC each day. If you set `SMS_HOME_CHANNEL` in `~/.reformed-agent/.env`, `--deliver sms` is enough.
 
-```bash
-SMS_WEBHOOK_PORT=3000
-```
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
 
----
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from a chat platform that can receive messages.
 
-## Step 4: Start the Gateway
+## How the Adapter Sends
 
-```bash
-hermes gateway
-```
-
-You should see:
-
-```
-[sms] Twilio webhook server listening on 127.0.0.1:8080, from: +1555***4567
-```
-
-If you see `Refusing to start: SMS_WEBHOOK_URL is required`, set `SMS_WEBHOOK_URL` to the public URL configured in your Twilio Console (see Step 3).
-
-Text your Twilio number — Hermes will respond via SMS.
-
----
-
-## Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `TWILIO_ACCOUNT_SID` | Yes | Twilio Account SID (starts with `AC`) |
-| `TWILIO_AUTH_TOKEN` | Yes | Twilio Auth Token (also used for webhook signature validation) |
-| `TWILIO_PHONE_NUMBER` | Yes | Your Twilio phone number (E.164 format) |
-| `SMS_WEBHOOK_URL` | Yes | Public URL for Twilio signature validation — must match the webhook URL in your Twilio Console |
-| `SMS_WEBHOOK_PORT` | No | Webhook listener port (default: `8080`) |
-| `SMS_WEBHOOK_HOST` | No | Webhook bind address (default: `0.0.0.0`) |
-| `SMS_INSECURE_NO_SIGNATURE` | No | Set to `true` to disable signature validation (local dev only — **not for production**) |
-| `SMS_ALLOWED_USERS` | No | Comma-separated E.164 phone numbers allowed to chat |
-| `SMS_ALLOW_ALL_USERS` | No | Set to `true` to allow anyone (not recommended) |
-| `SMS_HOME_CHANNEL` | No | Phone number for cron job / notification delivery |
-| `SMS_HOME_CHANNEL_NAME` | No | Display name for the home channel (default: `Home`) |
-
----
-
-## SMS-Specific Behavior
-
-- **Plain text only** — Markdown is automatically stripped since SMS renders it as literal characters
-- **1600 character limit** — Longer responses are split across multiple messages at natural boundaries (newlines, then spaces)
-- **Echo prevention** — Messages from your own Twilio number are ignored to prevent loops
-- **Phone number redaction** — Phone numbers are redacted in logs for privacy
-
----
-
-## Security
-
-### Webhook signature validation
-
-Hermes validates that inbound webhooks genuinely originate from Twilio by verifying the `X-Twilio-Signature` header (HMAC-SHA1). This prevents attackers from injecting forged messages.
-
-**`SMS_WEBHOOK_URL` is required.** Set it to the public URL configured in your Twilio Console. The adapter will refuse to start without it.
-
-For local development without a public URL, you can disable validation:
-
-```bash
-# Local dev only — NOT for production
-SMS_INSECURE_NO_SIGNATURE=true
-```
-
-### User allowlists
-
-**The gateway denies all users by default.** Configure an allowlist:
-
-```bash
-# Recommended: restrict to specific phone numbers
-SMS_ALLOWED_USERS=+15559876543,+15551112222
-
-# Or allow all (NOT recommended for bots with terminal access)
-SMS_ALLOW_ALL_USERS=true
-```
-
-:::warning
-SMS has no built-in encryption. Don't use SMS for sensitive operations unless you understand the security implications. For sensitive use cases, prefer Signal or Telegram.
-:::
-
----
+- **Destination:** a phone number in E.164 format.
+- **Cost:** Twilio charges for the messages that it sends.
+- **Long messages** are passed to Twilio whole. The adapter does not split them, so Twilio can reject a very long result.
+- **Media:** a file with an HTTP or HTTPS link is sent as MMS. A file on the gateway's computer is not sent: the message names it instead.
 
 ## Troubleshooting
 
-### Messages not arriving
+### The adapter is skipped
 
-1. Check your Twilio webhook URL is correct and publicly accessible
-2. Verify `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` are correct
-3. Check the Twilio Console → **Monitor → Logs → Messaging** for delivery errors
-4. Ensure your phone number is in `SMS_ALLOWED_USERS` (or `SMS_ALLOW_ALL_USERS=true`)
+The gateway prints the reason at startup. Check that `account_sid`, `auth_token` and `from_number` are all set.
 
-### Replies not sending
+If no other platform starts, the gateway stops with `Gateway startup failed: platforms are enabled but no adapters registered.`
 
-1. Check `TWILIO_PHONE_NUMBER` is set correctly (E.164 format with `+`)
-2. Verify your Twilio account has SMS-capable numbers
-3. Check Hermes gateway logs for Twilio API errors
+### Messages fail to send
 
-### Webhook port conflicts
-
-If port 8080 is already in use, change it:
-
-```bash
-SMS_WEBHOOK_PORT=3001
-```
-
-Update the webhook URL in Twilio Console to match.
+Check the Account SID, the Auth Token and the sending number, and look for the message in the Twilio Console logs.

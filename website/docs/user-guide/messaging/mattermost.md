@@ -7,55 +7,10 @@ description: "Send messages from Reformed Agent to Mattermost (send only for now
 # Mattermost Setup
 
 :::warning Send only for now
-Reformed Agent can send messages to Mattermost, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about chatting, mentions, commands, sessions and incoming files describes upstream Hermes Agent.
+Reformed Agent can send messages to Mattermost, such as cron results, but does not receive them: the bot never sees or answers a message.
 :::
 
-Hermes Agent integrates with Mattermost as a bot, letting you chat with your AI assistant through direct messages or team channels. Mattermost is a self-hosted, open-source Slack alternative — you run it on your own infrastructure, keeping full control of your data. The bot connects via Mattermost's REST API (v4) and WebSocket for real-time events, processes messages through the Hermes Agent pipeline (including tool use, memory, and reasoning), and responds in real time. It supports text, file attachments, images, and slash commands.
-
-No external Mattermost library is required — the adapter uses `aiohttp`, which is already a Hermes dependency.
-
-Before setup, here's the part most people want to know: how Hermes behaves once it's in your Mattermost instance.
-
-## How Hermes Behaves
-
-| Context | Behavior |
-|---------|----------|
-| **DMs** | Hermes responds to every message. No `@mention` needed. Each DM has its own session. |
-| **Public/private channels** | Hermes responds when you `@mention` it. Without a mention, Hermes ignores the message. |
-| **Threads** | If `MATTERMOST_REPLY_MODE=thread`, Hermes replies in a thread under your message. Thread context stays isolated from the parent channel. |
-| **Shared channels with multiple users** | By default, Hermes isolates session history per user inside the channel. Two people talking in the same channel do not share one transcript unless you explicitly disable that. |
-
-:::tip
-If you want Hermes to reply as threaded conversations (nested under your original message), set `MATTERMOST_REPLY_MODE=thread`. The default is `off`, which sends flat messages in the channel.
-:::
-
-### Session Model in Mattermost
-
-By default:
-
-- each DM gets its own session
-- each thread gets its own session namespace
-- each user in a shared channel gets their own session inside that channel
-
-This is controlled by `config.yaml`:
-
-```yaml
-group_sessions_per_user: true
-```
-
-Set it to `false` only if you explicitly want one shared conversation for the entire channel:
-
-```yaml
-group_sessions_per_user: false
-```
-
-Shared sessions can be useful for a collaborative channel, but they also mean:
-
-- users share context growth and token costs
-- one person's long tool-heavy task can bloat everyone else's context
-- one person's in-flight run can interrupt another person's follow-up in the same channel
-
-This guide walks you through the full setup process — from creating your bot on Mattermost to sending your first message.
+This guide assumes that you have already run `reformed setup`. If you use a named profile, edit the files in `~/.reformed-agent/profiles/<name>/` instead, and add `--profile <name>` straight after `reformed` in every command in this guide.
 
 ## Step 1: Enable Bot Accounts
 
@@ -66,244 +21,88 @@ Bot accounts must be enabled on your Mattermost server before you can create one
 3. Set **Enable Bot Account Creation** to **true**.
 4. Click **Save**.
 
-:::info
-If you don't have System Admin access, ask your Mattermost administrator to enable bot accounts and create one for you.
-:::
+If you do not have System Admin access, ask your Mattermost administrator to enable bot accounts and create one for you.
 
 ## Step 2: Create a Bot Account
 
-1. In Mattermost, click the **☰** menu (top-left) → **Integrations** → **Bot Accounts**.
+1. In Mattermost, click the **☰** menu (top left) → **Integrations** → **Bot Accounts**.
 2. Click **Add Bot Account**.
-3. Fill in the details:
-   - **Username**: e.g., `hermes`
-   - **Display Name**: e.g., `Hermes Agent`
-   - **Description**: optional
-   - **Role**: `Member` is sufficient
+3. Choose a username, such as `reformed`. The `Member` role is enough.
 4. Click **Create Bot Account**.
-5. Mattermost will display the **bot token**. **Copy it immediately.**
+5. Copy the **bot token** straight away.
 
 :::warning[Token shown only once]
-The bot token is only displayed once when you create the bot account. If you lose it, you'll need to regenerate it from the bot account settings. Never share your token publicly or commit it to Git — anyone with this token has full control of the bot.
+Mattermost shows the bot token only when you create the account. If you lose it, create a new one in the bot account settings. Anyone with the token controls the bot, so do not share it or commit it to Git.
 :::
 
-Store the token somewhere safe (a password manager, for example). You'll need it in Step 5.
-
-:::tip
-You can also use a **personal access token** instead of a bot account. Go to **Profile** → **Security** → **Personal Access Tokens** → **Create Token**. This is useful if you want Hermes to post as your own user rather than a separate bot user.
-:::
+You can also use a **personal access token**, which makes the agent post as your own user.
 
 ## Step 3: Add the Bot to Channels
 
-The bot needs to be a member of any channel where you want it to respond:
-
-1. Open the channel where you want the bot.
+1. Open the channel that the bot should post in.
 2. Click the channel name → **Add Members**.
-3. Search for your bot username (e.g., `hermes`) and add it.
+3. Search for the bot's username and add it.
 
-For DMs, simply open a direct message with the bot — it will be able to respond immediately.
+To get the **Channel ID**, click the channel name → **View Info**. You need it in step 6.
 
-## Step 4: Find Your Mattermost User ID
+## Step 4: Configure Reformed Agent
 
-Hermes Agent uses your Mattermost User ID to control who can interact with the bot. To find it:
-
-1. Click your **avatar** (top-left corner) → **Profile**.
-2. Your User ID is displayed in the profile dialog — click it to copy.
-
-Your User ID is a 26-character alphanumeric string like `3uo8dkh1p7g1mfk49ear5fzs5c`.
-
-:::warning
-Your User ID is **not** your username. The username is what appears after `@` (e.g., `@alice`). The User ID is a long alphanumeric identifier that Mattermost uses internally.
-:::
-
-**Alternative**: You can also get your User ID via the API:
+Add these lines to `~/.reformed-agent/.env`:
 
 ```bash
-curl -H "Authorization: Bearer YOUR_TOKEN" \
-  https://your-mattermost-server/api/v4/users/me | jq .id
+MATTERMOST_SERVER_URL=https://mm.example.com
+MATTERMOST_TOKEN=your-bot-token
 ```
 
-:::tip
-To get a **Channel ID**: click the channel name → **View Info**. The Channel ID is shown in the info panel. You'll need this if you want to set a home channel manually.
-:::
+Both are required. `MATTERMOST_TOKEN` also turns the platform on. `reformed gateway setup` can ask for the same values and save them in `config.yaml`.
 
-## Step 5: Configure Hermes Agent
+### Replies in Threads
 
-### Option A: Interactive Setup (Recommended)
-
-Run the guided setup command:
-
-```bash
-hermes gateway setup
-```
-
-Select **Mattermost** when prompted, then paste your server URL, bot token, and user ID when asked.
-
-### Option B: Manual Configuration
-
-Add the following to your `~/.hermes/.env` file:
-
-```bash
-# Required
-MATTERMOST_URL=https://mm.example.com
-MATTERMOST_TOKEN=***
-MATTERMOST_ALLOWED_USERS=3uo8dkh1p7g1mfk49ear5fzs5c
-
-# Multiple allowed users (comma-separated)
-# MATTERMOST_ALLOWED_USERS=3uo8dkh1p7g1mfk49ear5fzs5c,8fk2jd9s0a7bncm1xqw4tp6r3e
-
-# Optional: reply mode (thread or off, default: off)
-# MATTERMOST_REPLY_MODE=thread
-
-# Optional: respond without @mention (default: true = require mention)
-# MATTERMOST_REQUIRE_MENTION=false
-
-# Optional: channels where bot responds without @mention (comma-separated channel IDs)
-# MATTERMOST_FREE_RESPONSE_CHANNELS=channel_id_1,channel_id_2
-```
-
-Optional behavior settings in `~/.hermes/config.yaml`:
+To let a message that names a thread arrive in that thread, set the reply mode in `config.yaml`:
 
 ```yaml
-group_sessions_per_user: true
+platforms:
+  mattermost:
+    reply_to_mode: thread
 ```
 
-- `group_sessions_per_user: true` keeps each participant's context isolated inside shared channels and threads
+The default is `off`, which posts flat messages in the channel. Put the setting directly under `platforms.mattermost`, not under `extra`.
 
-### Start the Gateway
-
-Once configured, start the Mattermost gateway:
+## Step 5: Start the Gateway
 
 ```bash
-hermes gateway
+reformed gateway run
 ```
 
-The bot should connect to your Mattermost server within a few seconds. Send it a message — either a DM or in a channel where it's been added — to test.
+## Step 6: Send a Message
 
-:::tip
-You can run `hermes gateway` in the background or as a systemd service for persistent operation. See the deployment docs for details.
-:::
-
-## Home Channel
-
-You can designate a "home channel" where the bot sends proactive messages (such as cron job output, reminders, and notifications). Add this to your `~/.hermes/.env`:
+Leave the gateway running. In another terminal, create a job that names the Channel ID:
 
 ```bash
-MATTERMOST_HOME_CHANNEL=abc123def456ghi789jkl012mn
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver mattermost:abc123def456ghi789jkl012mn
 ```
 
-Replace the ID with the actual channel ID (click the channel name → View Info → copy the ID).
+This job runs at 9 am UTC each day. If you set `MATTERMOST_HOME_CHANNEL` in `~/.reformed-agent/.env`, `--deliver mattermost` is enough.
 
-## Reply Mode
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
 
-The `MATTERMOST_REPLY_MODE` setting controls how Hermes posts responses:
-
-| Mode | Behavior |
-|------|----------|
-| `off` (default) | Hermes posts flat messages in the channel, like a normal user. |
-| `thread` | Hermes replies in a thread under your original message. Keeps channels clean when there's lots of back-and-forth. |
-
-Set it in your `~/.hermes/.env`:
-
-```bash
-MATTERMOST_REPLY_MODE=thread
-```
-
-## Mention Behavior
-
-By default, the bot only responds in channels when `@mentioned`. You can change this:
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `MATTERMOST_REQUIRE_MENTION` | `true` | Set to `false` to respond to all messages in channels (DMs always work). |
-| `MATTERMOST_FREE_RESPONSE_CHANNELS` | _(none)_ | Comma-separated channel IDs where the bot responds without `@mention`, even when require_mention is true. |
-
-To find a channel ID in Mattermost: open the channel, click the channel name header, and look for the ID in the URL or channel details.
-
-When the bot is `@mentioned`, the mention is automatically stripped from the message before processing.
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from a chat platform that can receive messages.
 
 ## Troubleshooting
 
-### Bot is not responding to messages
+### 'Mattermost is enabled but server_url/token is missing; skipping mattermost adapter.'
 
-**Cause**: The bot is not a member of the channel, or `MATTERMOST_ALLOWED_USERS` doesn't include your User ID.
+Check the spelling of both variables, and that they are in the `.env` file of the profile that you started.
 
-**Fix**: Add the bot to the channel (channel name → Add Members → search for the bot). Verify your User ID is in `MATTERMOST_ALLOWED_USERS`. Restart the gateway.
+If no other platform starts, the gateway stops with `Gateway startup failed: platforms are enabled but no adapters registered.`
 
-### 403 Forbidden errors
+### Messages fail to send
 
-**Cause**: The bot token is invalid, or the bot doesn't have permission to post in the channel.
-
-**Fix**: Check that `MATTERMOST_TOKEN` in your `.env` file is correct. Make sure the bot account hasn't been deactivated. Verify the bot has been added to the channel. If using a personal access token, ensure your account has the required permissions.
-
-### WebSocket disconnects / reconnection loops
-
-**Cause**: Network instability, Mattermost server restarts, or firewall/proxy issues with WebSocket connections.
-
-**Fix**: The adapter automatically reconnects with exponential backoff (2s → 60s). Check your server's WebSocket configuration — reverse proxies (nginx, Apache) need WebSocket upgrade headers configured. Verify no firewall is blocking WebSocket connections on your Mattermost server.
-
-For nginx, ensure your config includes:
-
-```nginx
-location /api/v4/websocket {
-    proxy_pass http://mattermost-backend;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 600s;
-}
-```
-
-### "Failed to authenticate" on startup
-
-**Cause**: The token or server URL is incorrect.
-
-**Fix**: Verify `MATTERMOST_URL` points to your Mattermost server (include `https://`, no trailing slash). Check that `MATTERMOST_TOKEN` is valid — try it with curl:
+Check that the bot account is active and is a member of the channel. Then check the token and the server URL:
 
 ```bash
 curl -H "Authorization: Bearer YOUR_TOKEN" \
   https://your-server/api/v4/users/me
 ```
 
-If this returns your bot's user info, the token is valid. If it returns an error, regenerate the token.
-
-### Bot is offline
-
-**Cause**: The Hermes gateway isn't running, or it failed to connect.
-
-**Fix**: Check that `hermes gateway` is running. Look at the terminal output for error messages. Common issues: wrong URL, expired token, Mattermost server unreachable.
-
-### "User not allowed" / Bot ignores you
-
-**Cause**: Your User ID isn't in `MATTERMOST_ALLOWED_USERS`.
-
-**Fix**: Add your User ID to `MATTERMOST_ALLOWED_USERS` in `~/.hermes/.env` and restart the gateway. Remember: the User ID is a 26-character alphanumeric string, not your `@username`.
-
-## Per-Channel Prompts
-
-Assign ephemeral system prompts to specific Mattermost channels. The prompt is injected at runtime on every turn — never persisted to transcript history — so changes take effect immediately.
-
-```yaml
-mattermost:
-  channel_prompts:
-    "channel_id_abc123": |
-      You are a research assistant. Focus on academic sources,
-      citations, and concise synthesis.
-    "channel_id_def456": |
-      Code review mode. Be precise about edge cases and
-      performance implications.
-```
-
-Keys are Mattermost channel IDs (find them in the channel URL or via the API). All messages in the matching channel get the prompt injected as an ephemeral system instruction.
-
-## Security
-
-:::warning
-Always set `MATTERMOST_ALLOWED_USERS` to restrict who can interact with the bot. Without it, the gateway denies all users by default as a safety measure. Only add User IDs of people you trust — authorized users have full access to the agent's capabilities, including tool use and system access.
-:::
-
-For more information on securing your Hermes Agent deployment, see the [Security Guide](../security.md).
-
-## Notes
-
-- **Self-hosted friendly**: Works with any self-hosted Mattermost instance. No Mattermost Cloud account or subscription required.
-- **No extra dependencies**: The adapter uses `aiohttp` for HTTP and WebSocket, which is already included with Hermes Agent.
-- **Team Edition compatible**: Works with both Mattermost Team Edition (free) and Enterprise Edition.
+If this returns your bot's details, the token is valid. If it returns an error, create a new token.

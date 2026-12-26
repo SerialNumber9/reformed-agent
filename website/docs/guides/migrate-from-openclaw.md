@@ -144,7 +144,6 @@ TTS settings are read from **two** OpenClaw config locations with this priority:
 | Signal | `channels.signal.httpUrl` or `.accounts.default.httpUrl` | `SIGNAL_HTTP_URL` | |
 | Signal | `channels.signal.allowFrom` or `.accounts.default.allowFrom` | `SIGNAL_ALLOWED_USERS` | |
 | Matrix | `channels.matrix.accessToken` or `.accounts.default.accessToken` | `MATRIX_ACCESS_TOKEN` | Uses `accessToken` (not `botToken`) |
-| Mattermost | `channels.mattermost.botToken` or `.accounts.default.botToken` | `MATTERMOST_BOT_TOKEN` | |
 
 ### Other config
 
@@ -154,9 +153,12 @@ TTS settings are read from **two** OpenClaw config locations with this priority:
 | Command allowlist | `exec-approvals.json` | `config.yaml` → `command_allowlist` | Patterns merged and deduped |
 | Browser CDP URL | `browser.cdpUrl` | `config.yaml` → `browser.cdp_url` | |
 | Browser headless | `browser.headless` | `config.yaml` → `browser.headless` | |
-| Brave search key | `tools.web.search.brave.apiKey` | `.env` → `BRAVE_API_KEY` | Requires `--migrate-secrets` |
-| Gateway auth token | `gateway.auth.token` | `.env` → `HERMES_GATEWAY_TOKEN` | Requires `--migrate-secrets` |
 | Working directory | `agents.defaults.workspace` | `config.yaml` -> `terminal.cwd` | Legacy `.env` cwd values are treated as compatibility fallbacks |
+
+Add these yourself after the migration, because Reformed Agent uses other names for them:
+
+- **Mattermost:** put the bot token in `.env` as `MATTERMOST_TOKEN` and the server address as `MATTERMOST_SERVER_URL`.
+- **Brave search:** put the key in `.env` as `BRAVE_SEARCH_API_KEY`.
 
 ### Archived (no direct Hermes equivalent)
 

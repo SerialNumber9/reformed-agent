@@ -1,127 +1,69 @@
 # QQ Bot
 
 :::warning Send only for now
-Reformed Agent can send messages to QQ, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about receiving messages, downloading files and transcribing voice messages describes upstream Hermes Agent.
+Reformed Agent can send messages to QQ, but does not receive them: the bot never sees or answers a message. Scheduled jobs cannot deliver to QQ either.
 :::
 
-Connect Hermes to QQ via the **Official QQ Bot API (v2)** — supporting private (C2C), group @-mentions, guild, and direct messages with voice transcription.
+The adapter sends through the [Official QQ Bot API](https://bot.q.qq.com/wiki/develop/api-v2/). This guide assumes that you have already run `reformed setup`. If you use a named profile, edit the files in `~/.reformed-agent/profiles/<name>/` instead, and add `--profile <name>` straight after `reformed` in every command in this guide.
 
-## Overview
+## Step 1: Create a QQ Bot
 
-The QQ Bot adapter uses the [Official QQ Bot API](https://bot.q.qq.com/wiki/develop/api-v2/) to:
+1. Register an application at [q.qq.com](https://q.qq.com).
+2. Copy its **App ID** and **App Secret**.
 
-- Receive messages via a persistent **WebSocket** connection to the QQ Gateway
-- Send text and markdown replies via the **REST API**
-- Download and process images, voice messages, and file attachments
-- Transcribe voice messages using Tencent's built-in ASR or a configurable STT provider
+Anyone with the App Secret can act as the bot. Do not share it, and do not commit it to Git.
 
-## Prerequisites
+## Step 2: Configure Reformed Agent
 
-1. **QQ Bot Application** — Register at [q.qq.com](https://q.qq.com):
-   - Create a new application and note your **App ID** and **App Secret**
-   - Enable the required intents: C2C messages, Group @-messages, Guild messages
-   - Configure your bot in sandbox mode for testing, or publish for production
-
-2. **Dependencies** — The adapter requires `aiohttp` and `httpx`:
-   ```bash
-   pip install aiohttp httpx
-   ```
-
-## Configuration
-
-### Interactive setup
-
-```bash
-hermes gateway setup
-```
-
-Select **QQ Bot** from the platform list and follow the prompts.
-
-### Manual configuration
-
-Set the required environment variables in `~/.hermes/.env`:
-
-```bash
-QQ_APP_ID=your-app-id
-QQ_CLIENT_SECRET=your-app-secret
-```
-
-## Environment Variables
-
-| Variable | Description | Default |
-|---|---|---|
-| `QQ_APP_ID` | QQ Bot App ID (required) | — |
-| `QQ_CLIENT_SECRET` | QQ Bot App Secret (required) | — |
-| `QQBOT_HOME_CHANNEL` | OpenID for cron/notification delivery | — |
-| `QQBOT_HOME_CHANNEL_NAME` | Display name for home channel | `Home` |
-| `QQ_ALLOWED_USERS` | Comma-separated user OpenIDs for DM access | open (all users) |
-| `QQ_GROUP_ALLOWED_USERS` | Comma-separated group OpenIDs for group access | — |
-| `QQ_ALLOW_ALL_USERS` | Set to `true` to allow all DMs | `false` |
-| `QQ_PORTAL_HOST` | Override the QQ portal host (set to `sandbox.q.qq.com` for sandbox routing) | `q.qq.com` |
-| `QQ_STT_API_KEY` | API key for voice-to-text provider | — |
-| `QQ_STT_BASE_URL` | (Not read directly — set `platforms.qqbot.extra.stt.baseUrl` in `config.yaml` instead) | n/a |
-| `QQ_STT_MODEL` | STT model name | `glm-asr` |
-
-## Advanced Configuration
-
-For fine-grained control, add platform settings to `~/.hermes/config.yaml`:
+Merge this into any existing `platforms` section in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 platforms:
   qqbot:
     enabled: true
-    extra:
-      app_id: "your-app-id"
-      client_secret: "your-secret"
-      markdown_support: true       # enable QQ markdown (msg_type 2). Config-only; no env-var equivalent.
-      dm_policy: "open"          # open | allowlist | disabled
-      allow_from:
-        - "user_openid_1"
-      group_policy: "open"       # open | allowlist | disabled
-      group_allow_from:
-        - "group_openid_1"
-      stt:
-        provider: "zai"          # zai (GLM-ASR), openai (Whisper), etc.
-        baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4"
-        apiKey: "your-stt-key"
-        model: "glm-asr"
+    app_id: "your-app-id"
+    client_secret: ${QQ_CLIENT_SECRET}
 ```
 
-## Voice Messages (STT)
+Then put the App Secret in `~/.reformed-agent/.env`:
 
-Voice transcription works in two stages:
+```bash
+QQ_CLIENT_SECRET=your-app-secret
+```
 
-1. **QQ built-in ASR** (free, always tried first) — QQ provides `asr_refer_text` in voice message attachments, which uses Tencent's own speech recognition
-2. **Configured STT provider** (fallback) — If QQ's ASR doesn't return text, the adapter calls an OpenAI-compatible STT API:
+`reformed gateway setup` can also ask for these values and save them for you.
 
-   - **Zhipu/GLM (zai)**: Default provider, uses `glm-asr` model
-   - **OpenAI Whisper**: Set `QQ_STT_BASE_URL` and `QQ_STT_MODEL`
-   - Any OpenAI-compatible STT endpoint
+### Settings
+
+Put these directly under `platforms.qqbot`, not under `extra`:
+
+| Setting | Required | Meaning |
+|---------|----------|---------|
+| `app_id` | Yes | App ID of the bot. Keep the quotation marks. |
+| `client_secret` | Yes | App Secret of the bot |
+| `markdown_support` | No | Send text as Markdown. The default is `true`. |
+
+## Step 3: Start the Gateway
+
+```bash
+reformed gateway run
+```
+
+## Step 4: Send a Message
+
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from a chat platform that can receive messages.
+
+`reformed cron create` has no QQ destination.
+
+## How the Adapter Sends
+
+- **Images** are uploaded to QQ.
+- **Other files** are not sent: the message names the file instead.
 
 ## Troubleshooting
 
-### Bot disconnects immediately (quick disconnect)
+### The adapter is skipped
 
-This usually means:
-- **Invalid App ID / Secret** — Double-check your credentials at q.qq.com
-- **Missing permissions** — Ensure the bot has the required intents enabled
-- **Sandbox-only bot** — If the bot is in sandbox mode, it can only receive messages from QQ's sandbox test channel
+The gateway prints the reason at startup. Check that `app_id` and `client_secret` are both set.
 
-### Voice messages not transcribed
-
-1. Check if QQ's built-in `asr_refer_text` is present in the attachment data
-2. If using a custom STT provider, verify `QQ_STT_API_KEY` is set correctly
-3. Check gateway logs for STT error messages
-
-### Messages not delivered
-
-- Verify the bot's **intents** are enabled at q.qq.com
-- Check `QQ_ALLOWED_USERS` if DM access is restricted
-- For group messages, ensure the bot is **@mentioned** (group policy may require allowlisting)
-- Check `QQBOT_HOME_CHANNEL` for cron/notification delivery
-
-### Connection errors
-
-- Ensure `aiohttp` and `httpx` are installed: `pip install aiohttp httpx`
-- Check network connectivity to `api.sgroup.qq.com` and the WebSocket gateway
-- Review gateway logs for detailed error messages and reconnect behavior
+If no other platform starts, the gateway stops with `Gateway startup failed: platforms are enabled but no adapters registered.`

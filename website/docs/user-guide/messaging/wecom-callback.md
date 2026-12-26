@@ -9,7 +9,7 @@ Connect Hermes to WeCom (Enterprise WeChat) as a self-built enterprise applicati
 :::info WeCom Bot vs WeCom Callback
 Hermes supports two WeCom integration modes:
 - **[WeCom](wecom.md)**: only sends messages for now. Use WeCom Callback to receive them.
-- **WeCom Callback** (this page) — self-built app, receives encrypted XML callbacks. Shows as a first-class app in users' WeCom sidebar. Supports multi-corp routing.
+- **WeCom Callback** (this page) — self-built app, receives encrypted XML callbacks. Shows as a first-class app in users' WeCom sidebar.
 :::
 
 ## How It Works
@@ -24,7 +24,6 @@ Hermes supports two WeCom integration modes:
 ## Prerequisites
 
 - A WeCom enterprise account with admin access
-- `aiohttp` and `httpx` Python packages (included in the default install)
 - A publicly reachable server for the callback URL (or a tunnel like ngrok)
 
 ## Setup
@@ -82,33 +81,7 @@ Set these in `config.yaml` under `platforms.wecom_callback`:
 | `port` | `8645` | Port for the HTTP callback server |
 | `path` | `/wecom/callback` | URL path for the callback endpoint |
 
-## Multi-App Routing
-
-For enterprises running multiple self-built apps (e.g., across different departments or subsidiaries), configure the `apps` list in `config.yaml`:
-
-```yaml
-platforms:
-  wecom_callback:
-    enabled: true
-    extra:
-      host: "0.0.0.0"
-      port: 8645
-      apps:
-        - name: "dept-a"
-          corp_id: "ww_corp_a"
-          corp_secret: "secret-a"
-          agent_id: "1000002"
-          token: "token-a"
-          encoding_aes_key: "key-a-43-chars..."
-        - name: "dept-b"
-          corp_id: "ww_corp_b"
-          corp_secret: "secret-b"
-          agent_id: "1000003"
-          token: "token-b"
-          encoding_aes_key: "key-b-43-chars..."
-```
-
-Users are scoped by `corp_id:user_id` to prevent cross-corp collisions. When a user sends a message, the adapter records which app (corp) they belong to and routes replies through the correct app's access token.
+Put the settings directly under `platforms.wecom_callback`, not under `extra`, and keep the quotation marks around the Agent ID. The gateway connects 1 app. It does not read a list of apps.
 
 ## Access Control
 
@@ -128,7 +101,7 @@ platforms:
 
 Put these keys directly under `platforms.wecom_callback`, not under `extra`. With no allowed users or chats, group messages are ignored and the gateway logs a warning once. A chat ID in `group_allowed_chats` needs the Corp ID in front, as in `ww_corp_a:chat-id`.
 
-The gateway does not read `WECOM_CALLBACK_ALLOWED_USERS` or `WECOM_CALLBACK_ALLOW_ALL_USERS`.
+No environment variable sets the allowed users for this platform.
 
 ## Endpoints
 

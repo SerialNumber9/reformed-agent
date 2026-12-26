@@ -1,148 +1,82 @@
 # BlueBubbles (iMessage)
 
 :::warning Send only for now
-Reformed Agent can send messages through BlueBubbles, such as cron results, but does not receive them: the agent never sees or answers a message. What this page says about chatting, pairing and incoming voice messages or files describes upstream Hermes Agent.
+Reformed Agent can send messages through BlueBubbles, such as cron results, but does not receive them: the agent never sees or answers a message.
 :::
 
-Connect Hermes to Apple iMessage via [BlueBubbles](https://bluebubbles.app/) — a free, open-source macOS server that bridges iMessage to any device.
+[BlueBubbles](https://bluebubbles.app/) is a free, open-source macOS server that connects iMessage to other devices. This guide assumes that you have already run `reformed setup`. If you use a named profile, edit the files in `~/.reformed-agent/profiles/<name>/` instead, and add `--profile <name>` straight after `reformed` in every command in this guide.
 
 ## Prerequisites
 
-- A **Mac** (always on) running [BlueBubbles Server](https://bluebubbles.app/)
-- Apple ID signed into Messages.app on that Mac
-- BlueBubbles Server v1.0.0+ (webhooks require this version)
-- Network connectivity between Hermes and the BlueBubbles server
+- A **Mac** that is always on and runs [BlueBubbles Server](https://bluebubbles.app/)
+- An Apple ID signed in to Messages on that Mac
+- The BlueBubbles [Private API helper](https://docs.bluebubbles.app/helper-bundle/installation), because the adapter sends every text through the Private API
+- A network connection from the gateway to the BlueBubbles server
 
-## Setup
+## Step 1: Get the Server URL and Password
 
-### 1. Install BlueBubbles Server
+In BlueBubbles Server, open **Settings → API** and note the server URL, such as `http://192.168.1.10:1234`, and the server password.
 
-Download and install from [bluebubbles.app](https://bluebubbles.app/). Complete the setup wizard — sign in with your Apple ID and configure a connection method (local network, Ngrok, Cloudflare, or Dynamic DNS).
+## Step 2: Configure Reformed Agent
 
-### 2. Get your Server URL and Password
+Merge this into any existing `platforms` section in `~/.reformed-agent/config.yaml`:
 
-In BlueBubbles Server → **Settings → API**, note:
-- **Server URL** (e.g., `http://192.168.1.10:1234`)
-- **Server Password**
-
-### 3. Configure Hermes
-
-Run the setup wizard:
-
-```bash
-hermes gateway setup
+```yaml
+platforms:
+  bluebubbles:
+    enabled: true
+    server_url: "http://192.168.1.10:1234"
+    password: ${BLUEBUBBLES_PASSWORD}
 ```
 
-Select **BlueBubbles (iMessage)** and enter your server URL and password.
-
-Or set environment variables directly in `~/.hermes/.env`:
+Then put the password in `~/.reformed-agent/.env`:
 
 ```bash
-BLUEBUBBLES_SERVER_URL=http://192.168.1.10:1234
 BLUEBUBBLES_PASSWORD=your-server-password
 ```
 
-### 4. Authorize Users
+The gateway does not read `BLUEBUBBLES_PASSWORD` by itself. `config.yaml` takes the value from it through `${BLUEBUBBLES_PASSWORD}`.
 
-Choose one approach:
+Both settings are required. Put them directly under `platforms.bluebubbles`, not under `extra`. `reformed gateway setup` can also ask for them and save them for you.
 
-**DM Pairing (recommended):**
-When someone messages your iMessage, Hermes automatically sends them a pairing code. Approve it with:
-```bash
-hermes pairing approve bluebubbles <CODE>
-```
-Use `hermes pairing list` to see pending codes and approved users.
-
-**Pre-authorize specific users** (in `~/.hermes/.env`):
-```bash
-BLUEBUBBLES_ALLOWED_USERS=user@icloud.com,+15551234567
-```
-
-**Open access** (in `~/.hermes/.env`):
-```bash
-BLUEBUBBLES_ALLOW_ALL_USERS=true
-```
-
-### 5. Start the Gateway
+## Step 3: Start the Gateway
 
 ```bash
-hermes gateway run
+reformed gateway run
 ```
 
-Hermes will connect to your BlueBubbles server, register a webhook, and start listening for iMessage messages.
+## Step 4: Send a Message
 
-## How It Works
+Leave the gateway running. In another terminal, create a job that names the chat GUID:
 
+```bash
+reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver 'bluebubbles:<chat-guid>'
 ```
-iMessage → Messages.app → BlueBubbles Server → Webhook → Hermes
-Hermes → BlueBubbles REST API → Messages.app → iMessage
-```
 
-- **Inbound:** BlueBubbles sends webhook events to a local listener when new messages arrive. No polling — instant delivery.
-- **Outbound:** Hermes sends messages via the BlueBubbles REST API.
-- **Media:** Images, voice messages, videos, and documents are supported in both directions. Inbound attachments are downloaded and cached locally for the agent to process.
+This job runs at 9 am UTC each day. If you set `BLUEBUBBLES_HOME_CHANNEL` in `~/.reformed-agent/.env`, `--deliver bluebubbles` is enough.
 
-## Environment Variables
+Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `BLUEBUBBLES_SERVER_URL` | Yes | — | BlueBubbles server URL |
-| `BLUEBUBBLES_PASSWORD` | Yes | — | Server password |
-| `BLUEBUBBLES_WEBHOOK_HOST` | No | `127.0.0.1` | Webhook listener bind address |
-| `BLUEBUBBLES_WEBHOOK_PORT` | No | `8645` | Webhook listener port |
-| `BLUEBUBBLES_WEBHOOK_PATH` | No | `/bluebubbles-webhook` | Webhook URL path |
-| `BLUEBUBBLES_HOME_CHANNEL` | No | — | Phone/email for cron delivery |
-| `BLUEBUBBLES_ALLOWED_USERS` | No | — | Comma-separated authorized users |
-| `BLUEBUBBLES_ALLOW_ALL_USERS` | No | `false` | Allow all users |
+Keep the quotation marks, because a chat GUID can contain `;`.
 
-Auto-marking messages as read is controlled by the `send_read_receipts` key under `platforms.bluebubbles.extra` in `~/.hermes/config.yaml` (default: `true`). There is no corresponding environment variable.
+The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from a chat platform that can receive messages.
 
-## Features
+## How the Adapter Sends
 
-### Text Messaging
-Send and receive iMessages. Markdown is automatically stripped for clean plain-text delivery.
-
-### Rich Media
-- **Images:** Photos appear natively in the iMessage conversation
-- **Voice messages:** Audio files sent as iMessage voice messages
-- **Videos:** Video attachments
-- **Documents:** Files sent as iMessage attachments
-
-### Tapback Reactions
-Love, like, dislike, laugh, emphasize, and question reactions. Requires the BlueBubbles [Private API helper](https://docs.bluebubbles.app/helper-bundle/installation).
-
-### Typing Indicators
-Shows "typing..." in the iMessage conversation while the agent is processing. Requires Private API.
-
-### Read Receipts
-Automatically marks messages as read after processing. Requires Private API.
-
-### Chat Addressing
-You can address chats by email or phone number — Hermes resolves them to BlueBubbles chat GUIDs automatically. No need to use raw GUID format.
-
-## Private API
-
-Some features require the BlueBubbles [Private API helper](https://docs.bluebubbles.app/helper-bundle/installation):
-- Tapback reactions
-- Typing indicators
-- Read receipts
-- Creating new chats by address
-
-Without the Private API, basic text messaging and media still work.
+- **Destination:** the GUID that BlueBubbles gives an existing chat. The adapter does not look up a chat by phone number or email address, and does not create one.
+- **Files** are sent as attachments.
+- **Edits:** the adapter cannot change a message that it has sent.
 
 ## Troubleshooting
 
-### "Cannot reach server"
-- Verify the server URL is correct and the Mac is on
-- Check that BlueBubbles Server is running
-- Ensure network connectivity (firewall, port forwarding)
+### The adapter is skipped
 
-### Messages not arriving
-- Check that the webhook is registered in BlueBubbles Server → Settings → API → Webhooks
-- Verify the webhook URL is reachable from the Mac
-- Check `hermes logs gateway` for webhook errors (or `hermes logs -f` to follow in real-time)
+The gateway prints the reason at startup. Check that `server_url` and `password` are both set.
 
-### "Private API helper not connected"
-- Install the Private API helper: [docs.bluebubbles.app](https://docs.bluebubbles.app/helper-bundle/installation)
-- Basic messaging works without it — only reactions, typing, and read receipts require it
+If no other platform starts, the gateway stops with `Gateway startup failed: platforms are enabled but no adapters registered.`
 
+### Messages fail to send
+
+- Check that the Mac is on, that BlueBubbles Server is running and that the gateway can reach the server URL.
+- Check that the Private API helper is installed and connected.
+- Check that the destination is a chat GUID, not a phone number.
