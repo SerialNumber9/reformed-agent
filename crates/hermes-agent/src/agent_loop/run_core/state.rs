@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Mutable per-run state shared across all phases of the unified agent loop.
 struct RunLoopState {
     ctx: ContextManager,
@@ -165,21 +168,40 @@ impl RunLoopState {
         }
     }
 
+    fn run_cost_usd(&self, agent: &AgentLoop) -> f64 {
+        // What requests without a reported cost were charged.
+        self.session_cost_usd + (agent.session_spent_usd() - self.spent_before_run_usd)
+    }
+
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {
         let mut reply = Message::assistant("");
         if self.join_cut_reply(&mut reply) {
             self.ctx.add_message(reply);
         }
+        let cost = self.run_cost_usd(agent);
         agent.graceful_interrupt_result(
             &mut self.ctx,
             self.total_turns,
             &self.tool_errors,
             self.accumulated_usage.clone(),
-            self.session_cost_usd,
+            cost,
             self.session_started_hooks_fired,
             self.persist_user_idx,
             self.prefill_range.clone(),
         )
+    }
+
+    /// Store `results` straight after the assistant message at `assistant_idx`.
+    /// A policy or plugin note may follow that message by now, and
+    /// OpenAI-compatible APIs reject a message between a tool call and its result.
+    fn insert_tool_results(
+        &mut self,
+        assistant_idx: usize,
+        results: impl IntoIterator<Item = Message>,
+    ) {
+        let messages = self.ctx.get_messages_mut();
+        let at = assistant_idx + 1;
+        messages.splice(at..at, results);
     }
 
     fn reset_finalizer_retries(&mut self) {
@@ -190,5 +212,26 @@ impl RunLoopState {
         self.finalizer_google_workspace_retries = 0;
         self.finalizer_task_focus_retries = 0;
         self.finalizer_repo_research_plan_retries = 0;
+    }
+}
+
+impl AgentLoop {
+    fn stopped_result(&self, state: &mut RunLoopState) -> AgentResult {
+        AgentResult {
+            messages: self.messages_for_persisted_result(
+                &state.ctx,
+                state.persist_user_idx,
+                state.prefill_range.clone(),
+            ),
+            finished_naturally: false,
+            total_turns: state.total_turns,
+            tool_errors: std::mem::take(&mut state.tool_errors),
+            usage: state.accumulated_usage.take(),
+            interrupted: false,
+            reply_cut_off: false,
+            session_cost_usd: Some(state.run_cost_usd(self)),
+            session_started_hooks_fired: state.session_started_hooks_fired,
+            compressed_transcripts: state.ctx.take_compressed_transcripts(),
+        }
     }
 }

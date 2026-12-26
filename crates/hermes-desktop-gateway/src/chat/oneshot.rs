@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `llm.oneshot`: one stateless model call outside any conversation, as the desktop asks for a
 //! commit message or a project idea. Nothing is saved and no session changes.
 //!
@@ -75,7 +78,8 @@ fn oneshot(req: Request) -> Reply {
             &[],
             Some(max_tokens),
             Some(temperature),
-            Some(&model),
+            // The provider was built with the model's wire name; `model` may carry a prefix.
+            None,
             None,
         );
         let response = tokio::time::timeout(TIMEOUT, call)

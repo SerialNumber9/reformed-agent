@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl AgentLoop {
     /// Handles a turn whose assistant response has no tool calls.
     /// Returns `Some(AgentResult)` when the loop finishes naturally, or `None`
@@ -243,7 +246,7 @@ impl AgentLoop {
             serde_json::json!({
                 "reason": "finished_naturally",
                 "total_turns": state.total_turns,
-                "session_cost_usd": state.session_cost_usd,
+                "session_cost_usd": state.run_cost_usd(self),
             }),
         );
         state

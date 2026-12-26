@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Asks for the rest of a text reply that was cut at the model's output limit.
 
 use super::*;
@@ -67,7 +70,7 @@ impl AgentLoop {
     }
 
     pub(super) fn spend_cap_reached(&self, state: &RunLoopState) -> bool {
-        let spent_usd = state.spent_before_run_usd + state.session_cost_usd;
+        let spent_usd = self.session_spent_usd() + state.session_cost_usd;
         self.config
             .max_cost_usd
             .is_some_and(|limit| spent_usd >= limit)

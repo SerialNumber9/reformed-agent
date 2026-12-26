@@ -1740,7 +1740,6 @@ dependencies = [
  "winsafe",
  "wiremock",
  "yaml_serde",
- "zip",
 ]
 
 [[package]]
@@ -1754,7 +1753,6 @@ dependencies = [
 name = "hermes-config"
 version = "0.25.3"
 dependencies = [
- "directories",
  "dirs",
  "flate2",
  "hermes-core",
@@ -1762,6 +1760,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "tempfile",
  "tokio",
  "tracing",
@@ -1776,7 +1775,6 @@ name = "hermes-core"
 version = "0.25.3"
 dependencies = [
  "async-trait",
- "bytes",
  "futures",
  "indexmap",
  "jiff",
@@ -1838,12 +1836,14 @@ dependencies = [
  "hermes-app-runtime",
  "hermes-config",
  "hermes-core",
+ "hermes-cron",
  "hermes-environments",
  "hermes-intelligence",
  "hermes-provider-runtime",
  "hermes-skills",
  "hermes-tool-planning",
  "hermes-tools",
+ "jiff",
  "libc",
  "minijinja",
  "percent-encoding",
@@ -1909,9 +1909,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "tracing",
  "uuid",
- "yaml_serde",
 ]
 
 [[package]]

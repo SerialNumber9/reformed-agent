@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A session for a second window or a reconnecting client, on the legacy wire: `session.resume`
 //! (attach to a live or saved session), `session.title` (read or set its title) and
 //! `session.status` (inspect a live session), as
@@ -244,7 +247,7 @@ pub(super) const MAX_TITLE_CHARS: usize = 100;
 /// zero-width, bidi-override, object-replacement and annotation characters, each run of
 /// whitespace one space, trimmed: how a title is stored and how a listing shows a title, a
 /// source and the start of a message.
-pub(super) fn visible_words(text: &str) -> String {
+pub(crate) fn visible_words(text: &str) -> String {
     let invisible = |c: &char| {
         matches!(c,
             '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}'

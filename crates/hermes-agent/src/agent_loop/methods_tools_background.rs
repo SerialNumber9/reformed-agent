@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl AgentLoop {
     // -----------------------------------------------------------------------
     // Internal helpers
@@ -110,7 +113,11 @@ impl AgentLoop {
         }
         let canonical = hermes_core::tool_schema::canonical_tool_name(&tc.function.name);
         if self.tool_registry.get(canonical).is_some() {
-            tracing::info!("Resolved v1.0 tool name '{}' → '{}'", tc.function.name, canonical);
+            tracing::info!(
+                "Resolved v1.0 tool name '{}' → '{}'",
+                tc.function.name,
+                canonical
+            );
             tc.function.name = canonical.to_string();
             return true;
         }
@@ -612,7 +619,11 @@ impl AgentLoop {
         Self::builtin_degrade_model(active_provider.as_str(), active_model)
     }
 
-    fn resolve_retry_failover_chain(&self, active_model: &str) -> Vec<String> {
+    fn resolve_retry_failover_chain(
+        &self,
+        active_model: &str,
+        include_automatic: bool,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let active_lc = active_model.trim().to_ascii_lowercase();
@@ -637,11 +648,13 @@ impl AgentLoop {
         if let Some(ref fallback) = self.config.retry.fallback_model {
             push_candidate(fallback);
         }
-        match self.resolve_reliability_degrade_model(active_model, None) {
-            Some(dynamic) => push_candidate(&dynamic),
-            // Failover sends these model names to the primary runtime, so the
-            // built-in model stays a last resort whatever the provider.
-            None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
+        if include_automatic {
+            match self.resolve_reliability_degrade_model(active_model, None) {
+                Some(dynamic) => push_candidate(&dynamic),
+                // Failover sends these model names to the primary runtime, so the
+                // built-in model stays a last resort whatever the provider.
+                None => push_candidate(Self::BUILTIN_DEGRADE_MODEL),
+            }
         }
 
         out
@@ -798,6 +811,7 @@ impl AgentLoop {
         let current_delegate_depth = self.delegate_depth;
         let orchestrator = self.sub_agent_orchestrator.clone();
 
+        const SKIPPED_BY_STOP: &str = "Not run: this turn was stopped first.";
         // Run orchestrated `delegate_task` calls sequentially in the caller's
         // task — this keeps the inner AgentLoop future out of the Send-bound
         // JoinSet and preserves the requested concurrency cap which is already
@@ -806,6 +820,10 @@ impl AgentLoop {
         if let Some(orch) = orchestrator.as_ref() {
             for tc in tool_calls {
                 if tc.function.name != "delegate_task" {
+                    continue;
+                }
+                if self.interrupt.is_interrupted() {
+                    results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                     continue;
                 }
                 let orch_span = otel_genai::start_tool_span(
@@ -933,6 +951,10 @@ impl AgentLoop {
         for tc in tool_calls {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
+                continue;
+            }
+            if self.interrupt.is_interrupted() {
+                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                 continue;
             }
             if contextlattice_connect_intent
@@ -1166,7 +1188,7 @@ impl AgentLoop {
         review_memory_at_end: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         self.emit_background_review_metrics(turn, ctx);
-        if !self.config.background_review_enabled {
+        if !self.config.background_review_enabled || self.interrupt.is_interrupted() {
             return None;
         }
         let mut review_skills = false;
@@ -1223,7 +1245,15 @@ impl AgentLoop {
             ("skill_manage", skills),
         ] {
             if let Some(entry) = self.tool_registry.get(name).filter(|_| enabled) {
-                tools.register(name, entry.schema.clone(), entry.handler.clone());
+                let handler = entry.handler.clone();
+                tools.register(
+                    name,
+                    entry.schema.clone(),
+                    Arc::new(move |args| {
+                        refuse_review_loss(name, &args)?;
+                        handler(args)
+                    }),
+                );
             }
         }
         tools
@@ -1272,6 +1302,18 @@ impl AgentLoop {
         if todo_markers > 0 {
             tracing::debug!(todo_markers, "Hydrated todo markers from prior context");
         }
+    }
+}
+
+/// The review runs with nobody watching, so it may add a memory and create or update a
+/// skill, but not rewrite or remove a memory or delete a skill.
+fn refuse_review_loss(tool: &str, args: &Value) -> Result<(), ToolError> {
+    match (tool, args["action"].as_str()) {
+        ("memory", Some(action @ ("replace" | "remove")))
+        | ("skill_manage", Some(action @ "delete")) => Err(ToolError::ExecutionFailed(format!(
+            "A background review may not use {tool} action '{action}'. Nothing was changed."
+        ))),
+        _ => Ok(()),
     }
 }
 

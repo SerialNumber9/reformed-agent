@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,8 +984,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access_token"], REFRESHED);
-        assert_eq!(saved["refresh_token"], "fixture-next-renewal");
+        assert!(saved["access_token"] == REFRESHED);
+        assert!(saved["refresh_token"] == "fixture-next-renewal");
 
         let aliases = ["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"];
         for alias in aliases {
@@ -1123,11 +1126,8 @@ mod tests {
         }
         let still_saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth_file).unwrap()).unwrap();
-        assert_eq!(still_saved["access"], ORIGINAL);
-        assert_eq!(
-            still_saved["refresh"],
-            "fixture-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(still_saved["access"] == ORIGINAL);
+        assert!(still_saved["refresh"] == "fixture-renewal|fixture-project|fixture-managed-project");
 
         assert!(app.force_auth_refresh_after_error().await);
         assert_eq!(
@@ -1138,11 +1138,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access"], REFRESHED);
-        assert_eq!(
-            saved["refresh"],
-            "fixture-next-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(saved["access"] == REFRESHED);
+        assert!(saved["refresh"] == "fixture-next-renewal|fixture-project|fixture-managed-project");
 
         for name in credential_names {
             assert_eq!(std::env::var(name).unwrap(), REFRESHED);
@@ -1270,8 +1267,8 @@ mod tests {
         assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(saved.access_token, refreshed);
-        assert_eq!(saved.refresh_token.as_deref(), Some("fixture-next-renewal"));
+        assert!(saved.access_token == refreshed);
+        assert!(saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
 
         drop(app);
@@ -1317,11 +1314,8 @@ mod tests {
         );
         assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
         let still_saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(still_saved.access_token, refreshed);
-        assert_eq!(
-            still_saved.refresh_token.as_deref(),
-            Some("fixture-next-renewal"),
-        );
+        assert!(still_saved.access_token == refreshed);
+        assert!(still_saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
         server.verify().await;
@@ -1747,6 +1741,33 @@ mod tests {
         );
         assert_eq!(app.session_id, "test-session");
         assert_eq!(app.agent.config.session_id.as_deref(), Some("test-session"));
+    }
+
+    #[test]
+    fn new_and_reset_session_reemit_revoked_skill_warnings() {
+        let _lock = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let kit = tmp.path().join("skills/kit");
+        std::fs::create_dir_all(&kit).expect("mkdir kit");
+        std::fs::write(kit.join("SKILL.md"), "# kit\n").expect("write kit");
+        std::fs::create_dir_all(tmp.path().join("skills/.hub")).expect("mkdir hub");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(tmp.path().join("skills/.hub/lock.json"), record).expect("write lock");
+
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        let has_warning = |app: &App| {
+            app.ui_messages.iter().any(|entry| {
+                entry
+                    .message
+                    .content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
+            })
+        };
+        app.new_session();
+        assert!(has_warning(&app));
+        app.reset_session();
+        assert!(has_warning(&app));
     }
 
     #[tokio::test]

@@ -586,7 +586,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 - **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
-- **Windows:** hosted CI only cross-builds for Windows. The tests of `hermes-config`, `hermes-cron`, `hermes-environments` and `hermes-tools` pass in a local Windows run (`cargo test -p hermes-config -p hermes-cron -p hermes-environments -p hermes-tools`); the other crates' tests have not been run on Windows. Local shell commands and cron scripts need a POSIX `sh` from Git for Windows or MSYS2 on PATH. They run without shell init files.
+- **Windows:** hosted CI only cross-builds for Windows. The tests of `hermes-config`, `hermes-cron`, `hermes-environments` and `hermes-tools` pass in a local Windows run (`cargo test -p hermes-config -p hermes-cron -p hermes-environments -p hermes-tools`); the other crates' tests have not been run on Windows. Local shell commands and cron scripts need Git for Windows with its `cmd` folder on PATH, as its installer sets up by default, or another POSIX `sh` on PATH, such as MSYS2's. They run without shell init files.
 - **Code analysis:** the [SonarCloud](https://sonarcloud.io/project/overview?id=yungSNAT_reformed-agent) ratings cover the Rust crates in `crates/` and the other files outside the excluded paths. Content inherited from the Rust port (`scripts/`, `skills/`, `optional-skills/`, `ui-tui/`, `plugins/`, `tests/` and `website/`) and the vendored crates in `third_party/` are excluded from analysis; [`.sonarcloud.properties`](./.sonarcloud.properties) lists each path and why.
 
 ## Footprint
@@ -650,7 +650,7 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 - `Provider routing`: retries keep the configured endpoint and provider-specific credentials. Vertex AI supports service-account credentials and application default credentials.
 - `Gateway replies`: API replies keep the final answer after tool progress messages and handle streaming previews and UTF-8 chunks.
 - `Browser tools`: local and cloud browsers use Chrome DevTools Protocol, with HTTP discovery for cloud sessions and screenshot analysis through the configured vision model.
-- `Windows`: cron scripts and local shell commands find `sh` through the inherited PATH, cron refuses rooted and drive-relative script paths, text-to-speech command providers run without a shell and debug builds of the CLI no longer overflow the stack.
+- `Windows`: cron scripts and local shell commands find `sh` through the inherited PATH, also when it lists only the `cmd` folder of Git for Windows, cron refuses rooted and drive-relative script paths, text-to-speech command providers run without a shell and debug builds of the CLI no longer overflow the stack.
 - `Container image`: the Dockerfile builds with the pinned toolchain and the image runs as an unprivileged user.
 - `Lint gate`: `cargo clippy --workspace --all-targets -- -D warnings` passes on Linux and Windows, and the warning allowlist is empty.
 
@@ -910,11 +910,13 @@ Skills commands support multi-registry search/install and local tap flows.
   and MiniMax roots where those repos expose a clear skill directory.
 - Registry-aware installs include:
   - `official/...`
-  - `skills.sh/...`
   - `github/...`
   - `lobehub/...`
-  - `clawhub/...`
   - `claude-marketplace/...`
+- `skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Install
+  the skill from its GitHub repository instead.
+- Each release ships with a list of skill repositories revoked as malicious. Install, update and load
+  refuse skills from them.
 - Mandatory skill security scanning runs before install and before use.
 
 Use `/harness` in the TUI or the `harness_cockpit` tool for the curated
@@ -1016,6 +1018,8 @@ The banner's lettering uses Cascadia Mono and Besley glyphs (SIL OFL 1.1); its a
 ## Licence
 
 Distributed under the MIT License. See [LICENSE](./LICENSE), [NOTICE](./NOTICE) and [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
+
+Include the copyright and permission notices in [LICENSE](./LICENSE) in all copies or substantial portions of the software. Check any separate licences that apply to the files you reuse. Please keep the source headers and upstream credits in [NOTICE](./NOTICE) to help readers trace the work to its authors.
 
 ---
 

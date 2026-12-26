@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Typed OpenAI-compatible Server-Sent Events (SSE) stream parsing for
 //! `GenericProvider`.
 
@@ -345,7 +348,7 @@ async fn open_stream_events(
     );
     provider.capture_nous_credits_headers(resp.headers());
 
-    SseEvents::open(resp).await
+    SseEvents::open(resp, &api_key).await
 }
 
 /// Opens an OpenAI-compatible streaming request and yields typed `StreamChunk`s.

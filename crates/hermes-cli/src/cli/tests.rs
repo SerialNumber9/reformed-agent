@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use clap::Parser;
 
@@ -857,6 +860,56 @@ fn cli_parse_skills_blank_slate_flags() {
             assert!(sync);
         }
         _ => panic!("Expected Skills opt-in command"),
+    }
+}
+
+#[test]
+fn skills_yes_never_forces_and_the_update_flags_stay_with_update() {
+    #[derive(Parser)]
+    struct Skills {
+        #[command(flatten)]
+        args: SkillsArgs,
+    }
+    let parse = |args: &[&str]| {
+        Skills::try_parse_from([&["skills"][..], args].concat())
+            .unwrap()
+            .args
+    };
+    let args = parse(&["install", "official/email/agentmail", "--yes"]);
+    assert!(args.yes);
+    assert!(!args.force);
+    assert!(args.extra_with_update_flags().unwrap().is_none());
+    let args = parse(&["config", "notes", "--extra", "region"]);
+    assert!(!args.yes);
+    assert_eq!(
+        args.extra_with_update_flags().unwrap().as_deref(),
+        Some("region")
+    );
+
+    for (flags, expected) in [
+        (&["--apply"][..], "--apply"),
+        (&["--force"][..], "--force"),
+        (&["--force", "--extra=--apply"][..], "--force --apply"),
+        (&["--force", "--apply"][..], "--apply --force"),
+    ] {
+        let args = parse(&[&["update", "notes"][..], flags].concat());
+        assert_eq!(args.name.as_deref(), Some("notes"));
+        assert!(!args.yes);
+        assert_eq!(
+            args.extra_with_update_flags().unwrap().as_deref(),
+            Some(expected)
+        );
+    }
+    for args in [
+        &["install", "notes", "--force"][..],
+        &["uninstall", "notes", "--apply"][..],
+        &["--force"][..],
+    ] {
+        let error = parse(args).extra_with_update_flags().unwrap_err();
+        assert!(
+            error.to_string().contains("only work with `skills update`"),
+            "{error}"
+        );
     }
 }
 

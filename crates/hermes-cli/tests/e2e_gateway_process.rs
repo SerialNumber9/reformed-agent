@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! E2E：短生命周期真实 `hermes gateway start` 子进程（无聊天适配器，仅 cron + webhook 侧车）。
 //!
 //! - 等待 `gateway.pid` 出现即视为就绪；
@@ -572,7 +575,8 @@ mod unix {
                     .success();
                 let output = assertion.get_output();
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(stdout.contains("fixture QR service down"), "{stdout}");
+                assert!(stdout.contains("status 503"), "{stdout}");
+                assert!(!stdout.contains("fixture QR service down"), "{stdout}");
                 assert!(stdout.contains("Gateway setup complete."), "{stdout}");
                 assert!(!stdout.contains("fixture-weixin-token"));
                 assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-weixin-token"));
@@ -656,7 +660,8 @@ mod unix {
                 whatsapp["business_account_id"].as_str(),
                 Some("fixture-business")
             );
-            assert_eq!(whatsapp["access_token"].as_str(), Some(access));
+            assert_eq!(whatsapp["token"].as_str(), Some(access));
+            assert!(whatsapp.get("access_token").is_none(), "{whatsapp:?}");
 
             let result = cli("status").assert().success();
             let stdout = String::from_utf8_lossy(&result.get_output().stdout);

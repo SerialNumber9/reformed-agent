@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_format_tools_for_openai_api_shape() {
     let tools = vec![ToolSchema::new(
@@ -389,7 +392,10 @@ fn test_provider_profile_request_body_openrouter_nous_and_custom_contracts() {
         })),
         stream: false,
     });
-    assert!(anthropic_disabled.get("reasoning").is_none());
+    assert_eq!(
+        anthropic_disabled["reasoning"],
+        serde_json::json!({"enabled": false})
+    );
     assert!(anthropic_disabled.get("verbosity").is_none());
 
     let nous = GenericProvider::new(
@@ -820,6 +826,25 @@ fn test_provider_profile_vision_preserves_acp_multimodal_parts() {
     });
 
     assert_eq!(body["messages"][0]["content"][1]["type"], "image_url");
+}
+
+#[test]
+fn image_mentions_add_no_field_to_the_request() {
+    let provider = GenericProvider::new("https://api.openai.com/v1", "key", "gpt-4o");
+    for text in ["see a.png", "see b.jpg", "data:image/png;base64,AAA"] {
+        let body = provider.chat_request_body(ChatRequestParams {
+            messages: &[Message::user(text)],
+            tools: &[],
+            max_tokens: None,
+            temperature: None,
+            effective_model: "gpt-4o",
+            extra_body: None,
+            stream: false,
+        });
+        let mut fields: Vec<_> = body.as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["messages", "model"], "{text}");
+    }
 }
 
 #[test]

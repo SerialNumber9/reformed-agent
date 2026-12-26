@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime wiring helpers for swapping signal backends to live implementations.
 
 use std::io::IsTerminal;
@@ -1446,4 +1449,4 @@ mod tests {
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runtime_tool_wiring_coverage_gen.rs"]
-mod coverage_gen_runtime_tool_wiring;
+pub(crate) mod coverage_gen_runtime_tool_wiring;

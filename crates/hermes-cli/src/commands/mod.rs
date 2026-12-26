@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Slash command handler (Requirement 9.2).
 //!
 //! Defines and dispatches all supported `/` commands in the interactive
@@ -77,13 +80,12 @@ use crate::kanban::{
 use crate::mcp_config::{load_mcp_config, load_mcp_config_if_exists, McpTransportKind};
 use crate::model_switch::{
     cached_provider_catalog_status, clear_provider_catalog_cache, curated_provider_slugs,
-    format_stale_auxiliary_warning, normalize_provider_model_for_providers,
+    format_stale_auxiliary_warning, local_base_url_refusal, normalize_provider_model_for_providers,
     provider_catalog_entries_for_config, provider_model_ids, provider_model_ids_for_config,
     provider_slug_from_provider_model, provider_slugs_for_config,
 };
 use crate::pairing_store::{PairingStatus, PairingStore};
 use crate::providers::canonical_provider_id;
-use crate::skin_engine::{canonical_skin_name, BUILTIN_SKINS};
 use hermes_config::{find_node_executable, set_user_config_value, GatewayConfig};
 
 mod audit;
@@ -102,6 +104,7 @@ mod hermes_migrate;
 mod init_command;
 mod query_output;
 mod skill_config_cmd;
+mod skill_sources;
 mod skills_cli_runner;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
 

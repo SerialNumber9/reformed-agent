@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl AgentLoop {
     fn credential_pool_for_route<'a>(
         &'a self,
@@ -24,6 +27,18 @@ impl AgentLoop {
             crate::provider_profiles::normalize_runtime_provider_name(&primary_provider)
                 == crate::provider_profiles::normalize_runtime_provider_name(&route_provider);
         pool.filter(|_| same_provider)
+    }
+
+    /// The extra body for a route to `provider`. Reasoning turned off for the
+    /// primary provider stays with it: another provider may refuse the field.
+    fn extra_body_for_route(&self, provider: &str, mode: &ApiMode) -> Option<Value> {
+        use crate::provider_profiles::{drop_reasoning_off, normalize_runtime_provider_name};
+        let mut body = self.extra_body_for_api_mode(mode);
+        let (primary, _) = self.extract_provider_and_model(self.config.model.as_str());
+        if normalize_runtime_provider_name(&primary) != normalize_runtime_provider_name(provider) {
+            drop_reasoning_off(&mut body);
+        }
+        body
     }
 
     /// Where one request goes: the turn's route when its provider builds,
@@ -57,9 +72,9 @@ impl AgentLoop {
                     &runtime_provider_name,
                     model_name,
                 ),
+                extra_body: self.extra_body_for_route(&runtime_provider_name, mode),
                 provider_name: runtime_provider_name,
                 provider,
-                extra_body: self.extra_body_for_api_mode(mode),
                 primary_fallback: false,
             },
             Err(e) => {
@@ -181,6 +196,8 @@ impl AgentLoop {
             .harness_profile
             .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
         if effective_profile == PromptProfile::Minimal {
+            let provider = self.effective_provider_for_prompt(model_for_prompt);
+            builder = builder.with_timestamp(Some(model_for_prompt), provider.as_deref());
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
@@ -613,6 +630,7 @@ impl AgentLoop {
 
     // -- Retry-aware LLM call ---------------------------------------------
 
+    #[cfg(test)]
     fn call_llm_with_retry<'a>(
         &'a self,
         ctx: &'a ContextManager,
@@ -629,12 +647,27 @@ impl AgentLoop {
         Box::pin(self.call_llm_with_retry_inner(ctx, tool_schemas, route, max_tokens_override))
     }
 
+    #[cfg(test)]
     async fn call_llm_with_retry_inner(
         &self,
         ctx: &ContextManager,
         tool_schemas: &[ToolSchema],
         route: Option<&TurnRuntimeRoute>,
         max_tokens_override: Option<u32>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        self.call_llm_after_refusal(ctx, tool_schemas, route, max_tokens_override, None)
+            .await
+    }
+
+    /// `refused` is the error of a streamed attempt at this same request. It counts as the
+    /// first attempt, so the waits and the fallback models follow it as they follow any other.
+    async fn call_llm_after_refusal(
+        &self,
+        ctx: &ContextManager,
+        tool_schemas: &[ToolSchema],
+        route: Option<&TurnRuntimeRoute>,
+        max_tokens_override: Option<u32>,
+        mut refused: Option<AgentError>,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         let model = route
             .map(|r| r.model.as_str())
@@ -697,10 +730,15 @@ impl AgentLoop {
             // now holds the new token: a rebuilt route could load the old key.
             let sent_at = tokio::time::Instant::now();
             let result = loop {
+                if let Some(err) = refused.take() {
+                    break Err(err);
+                }
                 let sent = target.provider.active_credential();
                 let result = self
                     .metered_completion(
                         &target.wire_model,
+                        &api_messages,
+                        tool_schemas,
                         target.provider.chat_completion(
                             &api_messages,
                             tool_schemas,
@@ -740,6 +778,15 @@ impl AgentLoop {
                     return Ok(response);
                 }
                 Err(e) => {
+                    if matches!(e, AgentError::ContextTooLong) {
+                        tracing::warn!(
+                            attempt,
+                            error_class = ?ErrorClass::ContextOverflow,
+                            "LLM API error: {}",
+                            e
+                        );
+                        return Err(e);
+                    }
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
                     let err_preview = &err_str[..err_str.floor_char_boundary(200)];
@@ -786,13 +833,15 @@ impl AgentLoop {
                                                 .api_mode
                                                 .as_ref()
                                                 .unwrap_or(&self.config.api_mode);
+                                            let route_provider = rt
+                                                .provider
+                                                .as_deref()
+                                                .unwrap_or(provider_name.as_str());
                                             let extra_body_for_call =
-                                                self.extra_body_for_api_mode(mode);
+                                                self.extra_body_for_route(route_provider, mode);
                                             let pool = self.credential_pool_for_route(rt);
                                             self.build_runtime_provider(
-                                                rt.provider
-                                                    .as_deref()
-                                                    .unwrap_or(provider_name.as_str()),
+                                                route_provider,
                                                 &fallback_model_name,
                                                 rt.base_url.as_deref(),
                                                 rt.api_key_env.as_deref(),
@@ -817,6 +866,8 @@ impl AgentLoop {
                                             Ok((provider, extra_body_for_call)) => {
                                                 self.metered_completion(
                                                     &fallback_model_name,
+                                                    &api_messages,
+                                                    tool_schemas,
                                                     provider.chat_completion(
                                                         &api_messages,
                                                         tool_schemas,
@@ -857,6 +908,8 @@ impl AgentLoop {
                                 let no_tools_result = self
                                     .metered_completion(
                                         &target.wire_model,
+                                        &api_messages,
+                                        &[],
                                         target.provider.chat_completion(
                                             &api_messages,
                                             &[],
@@ -886,6 +939,16 @@ impl AgentLoop {
                             return Err(AgentError::LlmApi(err_str));
                         }
                         ErrorClass::RateLimit | ErrorClass::Retryable => {
+                            // Another try could take the whole time limit again, so only the
+                            // user's own fallback models get one.
+                            let out_of_time = err_str.contains(crate::provider::NO_REPLY_IN_TIME);
+                            // The built-in fallback model would go to the same server.
+                            let unreachable = err_str.contains(crate::provider::NO_CONNECTION);
+                            let effective_max_retries = if out_of_time {
+                                attempt
+                            } else {
+                                effective_max_retries
+                            };
                             let pool_may_recover = if class == ErrorClass::RateLimit {
                                 let active_pool = match route {
                                     Some(rt) => self.credential_pool_for_route(rt),
@@ -909,12 +972,15 @@ impl AgentLoop {
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
                                 && configured_failover;
-                            let failover_chain =
-                                if attempt >= effective_max_retries || eager_failover {
-                                    self.resolve_retry_failover_chain(model)
-                                } else {
-                                    Vec::new()
-                                };
+                            let include_automatic = !(out_of_time || unreachable);
+                            let failover_chain = if (attempt >= effective_max_retries
+                                || eager_failover)
+                                && (configured_failover || include_automatic)
+                            {
+                                self.resolve_retry_failover_chain(model, include_automatic)
+                            } else {
+                                Vec::new()
+                            };
                             if attempt >= effective_max_retries
                                 || (eager_failover && !failover_chain.is_empty())
                             {
@@ -942,6 +1008,8 @@ impl AgentLoop {
                                         let fallback_result = self
                                             .metered_completion(
                                                 &fallback_wire_model_name,
+                                                &api_messages,
+                                                tool_schemas,
                                                 self.llm_provider.chat_completion(
                                                     &api_messages,
                                                     tool_schemas,
@@ -1086,7 +1154,8 @@ impl AgentLoop {
             };
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
-            self.begin_budget_request()?;
+            let mut reservation =
+                self.begin_budget_request(streamed_model, &api_messages, tool_schemas)?;
             let mut stream = target.provider.chat_completion_stream(
                 &api_messages,
                 tool_schemas,
@@ -1108,6 +1177,9 @@ impl AgentLoop {
             let mut stream_scrubber = StreamingContextScrubber::new();
 
             loop {
+                let call_chars = tool_calls.iter().map(|tc| tc.function.arguments.len());
+                reservation.reply_chars =
+                    content.len() + reasoning_content.len() + call_chars.sum::<usize>();
                 // A cancel ends the wait for the next chunk: a stalled stream
                 // would otherwise hold the turn until it sends again.
                 let next = async {
@@ -1130,6 +1202,7 @@ impl AgentLoop {
                     None => None,
                 };
                 if self.interrupt.take_interrupt_graceful().is_some() {
+                    reservation.settle_estimate()?;
                     let message = Self::assemble_stream_assistant_message(
                         &content,
                         &reasoning_content,
@@ -1153,10 +1226,13 @@ impl AgentLoop {
                         chunk
                     }
                     Err(err) => {
-                        if !chunk_received {
-                            self.settle_rejected_budget(&err)?;
-                        }
+                        let (err, settled) = if chunk_received {
+                            (err, true)
+                        } else {
+                            reservation.refuse(err)
+                        };
                         if !chunk_received
+                            && settled
                             && unauthorized_retry.can_attempt()
                             && is_unauthorized_error(&err.to_string())
                         {
@@ -1181,7 +1257,17 @@ impl AgentLoop {
                             && partial_tool_in_flight
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
+                        // A server that answered needs a wait, not another request at once.
+                        let server_answered = match &err {
+                            AgentError::LlmApi(message) => {
+                                message.starts_with("API error ")
+                                    || message.starts_with("Bedrock model overloaded: ")
+                                    || message.starts_with("Bedrock API error ")
+                            }
+                            other => matches!(other, AgentError::RateLimited { .. }),
+                        };
                         let should_retry_before_deltas = !deltas_were_sent
+                            && !server_answered
                             && is_transient_stream_error(&err)
                             && stream_attempt < max_stream_retries;
 
@@ -1222,6 +1308,15 @@ impl AgentLoop {
                             }
                             stream_attempt += 1;
                             continue 'stream_attempt;
+                        }
+                        if !chunk_received
+                            && settled
+                            && matches!(
+                                classify_error(&err.to_string()),
+                                ErrorClass::RateLimit | ErrorClass::Retryable
+                            )
+                        {
+                            return Ok(StreamCollectOutcome::Refused(err));
                         }
                         return Err(err);
                     }
@@ -1286,6 +1381,7 @@ impl AgentLoop {
 
                 if let Some(ref usage) = chunk.usage {
                     last_usage = Some(usage.clone());
+                    reservation.reported.clone_from(&last_usage);
                 }
                 if let Some(ref fr) = chunk.finish_reason {
                     finish_reason = Some(fr.clone());
@@ -1363,7 +1459,7 @@ impl AgentLoop {
                 .as_ref()
                 .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
                 .unwrap_or(0.0);
-            self.charge_session_budget(cost)?;
+            reservation.settle(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,

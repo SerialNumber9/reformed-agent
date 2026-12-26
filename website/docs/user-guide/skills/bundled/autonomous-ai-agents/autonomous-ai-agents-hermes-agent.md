@@ -2,6 +2,7 @@
 title: "Hermes Agent — Configure, extend, or contribute to Hermes Agent"
 sidebar_label: "Hermes Agent"
 description: "Configure, extend, or contribute to Hermes Agent"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Configure, extend, or contribute to Hermes Agent.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/hermes-agent` |
@@ -147,8 +148,8 @@ reformed skills install ID    Install a skill (ID can be a hub identifier OR a d
 reformed skills inspect ID    Preview without installing
 reformed skills config        Enable/disable skills per platform
 reformed skills check         Check for updates
-reformed skills update        Update outdated skills
-reformed skills uninstall N   Remove a hub skill
+reformed skills update [NAME] --apply  Install available updates (--apply or --force installs; without either, only lists them)
+reformed skills uninstall N   Remove a hub skill. Asks first; without a terminal it needs --yes, to be added only after the user agrees to the removal
 reformed skills publish PATH  Publish to registry
 reformed skills browse        Browse all available skills
 reformed skills tap add REPO  Add a GitHub repo as skill source
