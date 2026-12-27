@@ -1555,7 +1555,10 @@ async fn tool_toggles_affect_only_the_requested_platform() {
         (&["list"], "todo [enabled]"),
         (&["enable", "todo", "--platform", "telegram"], "telegram"),
         (&["list", "--platform", "tg"], "todo [enabled]"),
-        (&["enable", "browser"], "toolset 'browser' in global settings"),
+        (
+            &["enable", "browser"],
+            "toolset 'browser' in global settings",
+        ),
         (&["list"], "browser_navigate [enabled]"),
         (
             &["list", "--platform", "telegram"],
