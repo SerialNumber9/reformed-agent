@@ -88,21 +88,16 @@ async fn run_tools(
                     .entry(key.clone())
                     .or_default()
                     .insert(name.to_string(), enable);
-                format!("platform '{key}'")
+                format!("for platform '{key}'")
             } else {
                 set_global_tool(&mut disk.tools_config, name, enable);
-                if toolset {
-                    "the command line"
-                } else {
-                    "all platforms"
-                }
-                .to_string()
+                "in global settings".to_string()
             };
             edit.save(&disk)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             let state = if enable { "Enabled" } else { "Disabled" };
             let kind = if toolset { "toolset" } else { "tool" };
-            println!("{state} {kind} '{name}' for {scope}.");
+            println!("{state} {kind} '{name}' {scope}.");
         }
         Some(other) => {
             println!(

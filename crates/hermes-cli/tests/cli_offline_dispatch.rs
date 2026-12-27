@@ -1550,16 +1550,18 @@ async fn tool_toggles_affect_only_the_requested_platform() {
         (&["disable", "todo", "--platform", "tg"][..], "telegram"),
         (&["list", "--platform", "telegram"], "todo [disabled]"),
         (&["list", "--platform", "tg", "--summary"], "disabled: todo"),
+        (&["enable", "todo"], "in global settings"),
+        (&["list", "--platform", "tg"], "todo [disabled]"),
         (&["list"], "todo [enabled]"),
         (&["enable", "todo", "--platform", "telegram"], "telegram"),
         (&["list", "--platform", "tg"], "todo [enabled]"),
-        (&["enable", "browser"], "browser"),
+        (&["enable", "browser"], "toolset 'browser' in global settings"),
         (&["list"], "browser_navigate [enabled]"),
         (
             &["list", "--platform", "telegram"],
             "browser_navigate [disabled]",
         ),
-        (&["disable", "todo"], "all platforms"),
+        (&["disable", "todo"], "in global settings"),
         (&["list", "--platform", "tg"], "todo [disabled]"),
     ] {
         let out = tool_command(root.path(), args).await;
