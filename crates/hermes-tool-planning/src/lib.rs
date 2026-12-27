@@ -840,6 +840,8 @@ mod tests {
     fn tools_config_enabled_accepts_a_toolset_name() {
         let mut cfg = GatewayConfig::default();
         let reg = registry_with_minimal_tools();
+        assert!(is_cli_toolset("browser", &reg));
+        assert!(!is_cli_toolset("browsre", &reg));
         let before = resolve_platform_tool_names(&cfg, "cli", &reg);
         assert!(!before.contains(&"browser_navigate".to_string()));
 
