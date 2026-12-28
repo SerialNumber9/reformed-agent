@@ -460,6 +460,8 @@ hermes skills update react   # Update one specific installed hub skill
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 
+A skill's setup commands are shown and require confirmation before running (defaulting to no). If there is no terminal to ask on, they do not run. Set `HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` or `HERMES_SKILL_BOOTSTRAP_FORCE=1` (also accepts `true`, `yes` or `on`) to allow them.
+
 :::tip GitHub rate limits
 Skills hub operations use the GitHub API, which has a rate limit of 60 requests/hour for unauthenticated users. If you see rate-limit errors during install or search, set `GITHUB_TOKEN` in your `.env` file to increase the limit to 5,000 requests/hour. The error message includes an actionable hint when this happens.
 :::
