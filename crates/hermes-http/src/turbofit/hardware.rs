@@ -88,6 +88,7 @@ async fn available_ram() -> Option<u64> {
         };
         // SAFETY: status matches MEMORYSTATUSEX, has the required length and is
         // exclusively writable for the entire synchronous Kernel32 call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let success = unsafe { GlobalMemoryStatusEx(&mut status) };
         std::num::NonZeroI32::new(success).map(|_| bytes_to_mib(status.available_physical))
     };
@@ -282,14 +283,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn process_probe_fails_closed_on_invalid_or_excessive_output() {
-        let printf = "/usr/bin/printf";
+        // Some printf implementations reject field widths above 65535.
+        let head = "/usr/bin/head";
         assert_eq!(
-            command(printf, &["%65536d", "1"]).await.unwrap().len(),
-            65536
+            command(head, &["-c", "65536", "/dev/zero"])
+                .await
+                .map(|s| s.len()),
+            Some(65536)
         );
-        assert_eq!(command(printf, &["%65537d", "1"]).await, None);
+        assert_eq!(command(head, &["-c", "65537", "/dev/zero"]).await, None);
         assert_eq!(command("/usr/bin/false", &[]).await, None);
         assert_eq!(command("/no-such-probe", &[]).await, None);
+        let printf = "/usr/bin/printf";
         assert_eq!(command(printf, &[r"\377"]).await, None);
         let args = ["0,123\n1,456\n"];
         assert_eq!(available_gpus(2, Some(printf), &args).await, [123, 456]);
@@ -304,7 +309,10 @@ mod tests {
     #[tokio::test]
     async fn cpu_profile_reads_only_host_memory() {
         #[cfg(windows)]
-        assert_eq!(std::mem::size_of::<MemoryStatusEx>(), 64);
+        {
+            assert_eq!(std::mem::size_of::<MemoryStatusEx>(), 64);
+            assert_eq!(std::mem::offset_of!(MemoryStatusEx, available_physical), 16);
+        }
         let sample = System { cards: 0 }.sample().await.unwrap();
         assert!(sample.vram_mib.is_empty());
         assert!(sample.ram_mib > 1);
