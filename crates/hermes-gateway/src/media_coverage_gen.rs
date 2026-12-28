@@ -40,6 +40,7 @@ fn delivery_policy(fixture: &Path) -> MediaDeliveryPolicy {
         home: None,
         hermes_home: fixture.join("hermes"),
         hermes_root: None,
+        auth_file: None,
         allowed_roots: Vec::new(),
         denied_prefixes: Vec::new(),
         strict_mode: true,
