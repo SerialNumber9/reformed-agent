@@ -75,7 +75,7 @@ fn forward_terminal_events(
     shutdown: &std::sync::atomic::AtomicBool,
     mut poll_and_read: impl FnMut(Duration) -> Option<CrosstermEvent>,
     gap: Option<Duration>,
-    event_sender: &mpsc::UnboundedSender<TerminalEvent>,
+    event_sender: &mpsc::UnboundedSender<TimedEvent>,
 ) -> bool {
     let read_within = |wait| {
         (!shutdown.load(std::sync::atomic::Ordering::Relaxed))
@@ -85,7 +85,7 @@ fn forward_terminal_events(
     !next_events(read_within, gap)
         .into_iter()
         .filter_map(tui_event)
-        .any(|event| event_sender.send(event).is_err())
+        .any(|event| event_sender.send((event, Instant::now())).is_err())
 }
 
 fn is_key_release(event: &CrosstermEvent) -> bool {
@@ -99,6 +99,9 @@ enum TerminalEvent {
     Paste(String),
     Shutdown,
 }
+
+/// An event and when it was read. The interface can handle it much later.
+type TimedEvent = (TerminalEvent, Instant);
 
 pub(crate) fn can_submit_input(app: &mut App, state: &mut TuiState) -> bool {
     if state.processing {
@@ -213,7 +216,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
     let signal_task = tokio::spawn(async move {
-        let _ = signal_sender.send(shutdown_event().await);
+        let _ = signal_sender.send((shutdown_event().await, Instant::now()));
     });
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
@@ -247,8 +250,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
         tokio::select! {
             biased;
-            Some(event) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
-                let Some(event) = approval_prompt::intercept(event, &mut state, Instant::now()) else {
+            Some((event, read_at)) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
+                let Some(event) = approval_prompt::intercept(event, &mut state, read_at) else {
                     needs_redraw = true;
                     continue;
                 };
@@ -272,6 +275,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                 &mut state,
                                 &mut active_agent_task,
                                 &mut tui.stream_events,
+                                read_at,
                             )
                             .await;
                             needs_redraw = true;
@@ -487,16 +491,18 @@ const STOP_GRACE: Duration = Duration::from_secs(1);
 /// stops the work.
 const STOP_COOLDOWN: Duration = Duration::from_secs(1);
 
-/// Ctrl+C: stops a running turn, or exits when nothing runs and nothing was stopped just now.
+/// Ctrl+C, read at `read_at`: stops a running turn, or exits when nothing runs and nothing was
+/// stopped just before it.
 async fn handle_ctrl_c(
     app: &mut App,
     state: &mut TuiState,
     active_agent_task: &mut Option<JoinHandle<()>>,
     stream_events: &mut mpsc::UnboundedReceiver<Event>,
+    read_at: Instant,
 ) {
     let pressed_again = state
         .stopped_at
-        .is_some_and(|stopped| stopped.elapsed() < STOP_COOLDOWN);
+        .is_some_and(|stopped| read_at.saturating_duration_since(stopped) < STOP_COOLDOWN);
     if stop_running_turn(app, state, active_agent_task, stream_events).await {
         state.stopped_at = Some(Instant::now());
     } else if pressed_again {
@@ -559,9 +565,9 @@ fn keep_managed_prompt(app: &mut App, state: &mut TuiState) {
 
 /// Returns the next held event before reading newer live events from `rx`.
 async fn next_terminal_event(
-    pending: &mut std::collections::VecDeque<TerminalEvent>,
-    rx: &mut mpsc::UnboundedReceiver<TerminalEvent>,
-) -> Option<TerminalEvent> {
+    pending: &mut std::collections::VecDeque<TimedEvent>,
+    rx: &mut mpsc::UnboundedReceiver<TimedEvent>,
+) -> Option<TimedEvent> {
     if let Some(event) = pending.pop_front() {
         return Some(event);
     }
@@ -573,8 +579,8 @@ async fn next_terminal_event(
 async fn run_command_until_stopped<T>(
     command: impl std::future::Future<Output = T>,
     stop: &InterruptController,
-    input: &mut mpsc::UnboundedReceiver<TerminalEvent>,
-    held: &mut std::collections::VecDeque<TerminalEvent>,
+    input: &mut mpsc::UnboundedReceiver<TimedEvent>,
+    held: &mut std::collections::VecDeque<TimedEvent>,
     stopped_at: &mut Option<Instant>,
 ) -> T {
     tokio::pin!(command);
@@ -585,7 +591,7 @@ async fn run_command_until_stopped<T>(
             biased;
             done = &mut command => break done,
             Some(event) = input.recv() => match event {
-                TerminalEvent::Key(key) if is_ctrl_c(&key) => {
+                (TerminalEvent::Key(key), _) if is_ctrl_c(&key) => {
                     stopped = true;
                     stop.interrupt(None);
                 }
@@ -595,7 +601,7 @@ async fn run_command_until_stopped<T>(
     };
     while let Ok(event) = input.try_recv() {
         match event {
-            TerminalEvent::Key(key) if is_ctrl_c(&key) => stopped = true,
+            (TerminalEvent::Key(key), _) if is_ctrl_c(&key) => stopped = true,
             other => waiting.push(other),
         }
     }

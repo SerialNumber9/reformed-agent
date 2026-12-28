@@ -230,10 +230,11 @@ fn draw_frame_now(
     tui.terminal
         .draw(|f| {
             render(f, app, state, &active_theme);
-            approval_prompt::render(f, state, &active_theme, Instant::now());
+            approval_prompt::render(f, state, &active_theme);
         })
-        .map(|_| ())
-        .map_err(|e| AgentError::Config(e.to_string()))
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    state.approvals.shown(Instant::now());
+    Ok(())
 }
 
 fn stream_event_completes_background_task(event: &Event) -> bool {
