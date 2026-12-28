@@ -238,7 +238,7 @@ async fn the_running_monitor_yields_when_telemetry_disappears() {
 }
 
 #[tokio::test]
-async fn graceful_shutdown_returns_the_loaded_preset() {
+async fn a_healthy_monitor_keeps_the_preset_loaded_until_graceful_shutdown() {
     let Harness {
         mut controller,
         device,
@@ -247,12 +247,19 @@ async fn graceful_shutdown_returns_the_loaded_preset() {
     controller.request(request()).await.unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let app = App::new(controller);
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        serve(listener, app, async { Ok(()) }),
-    )
-    .await;
-    result.unwrap().unwrap();
+    let observed = device.clone();
+    let samples = observed.state().samples;
+    let stop = async move {
+        while observed.state().samples == samples {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(observed.state().active.as_deref(), Some(HIGH));
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), serve(listener, app, stop))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(device.state().log, ["load atlas-128", "unload atlas-128"]);
     server.abort();
 }
