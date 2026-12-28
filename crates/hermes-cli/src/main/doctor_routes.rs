@@ -1395,11 +1395,7 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
     };
     let syntax = serde_yaml::from_str::<serde_yaml::Value>(&text).err();
     Some(match syntax.and_then(|e| e.location()) {
-        Some(at) => format!(
-            "not valid YAML: line {}, column {}",
-            at.line(),
-            at.column()
-        ),
+        Some(at) => format!("not valid YAML: line {}, column {}", at.line(), at.column()),
         None => "a setting is not valid".to_string(),
     })
 }
