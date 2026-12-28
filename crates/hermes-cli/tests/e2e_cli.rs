@@ -314,6 +314,14 @@ fn e2e_cli_config_check_reports_unparseable_config_yaml() {
     );
     assert!(!stderr.contains("SECRET_DO_NOT_LEAK") && !stdout.contains("SECRET_DO_NOT_LEAK"));
 
+    // A setting of the wrong type is named as such, without its value.
+    fs::write(&cfg, "max_turns: SECRET_DO_NOT_LEAK\n").expect("write bad setting");
+    let bad = String::from_utf8(run_fail("check").stderr).expect("utf8 stderr");
+    assert!(
+        bad.contains("config.yaml was not used: a setting is not valid"),
+        "expected invalid setting error, got: {bad:?}"
+    );
+
     // A directory at `config.yaml` fails closed on every platform.
     fs::remove_file(&cfg).expect("remove bad config");
     fs::create_dir(&cfg).expect("create config.yaml dir");
