@@ -27,10 +27,17 @@ fn catalogue_with(rows: &[Value]) -> Catalogue {
 
 #[test]
 fn imports_only_pinned_contexts_and_charges_each_device_in_whole_mib() {
-    let rows = [measured(FLOOR), measured(2 * FLOOR), measured(FLOOR - 1)];
+    let mut reserved = measured(FLOOR);
+    reserved["id"] = json!("auto-65536");
+    let rows = [
+        measured(FLOOR),
+        measured(2 * FLOOR),
+        measured(FLOOR - 1),
+        reserved,
+    ];
     let catalogue = catalogue_with(&rows);
     let (config, skipped) = setup::discover(8080, &catalogue).unwrap();
-    assert_eq!(skipped, 1);
+    assert_eq!(skipped, 2);
     assert_eq!(config.gpu_count(), 2);
     assert_eq!(config.models.len(), 1);
     let model = &config.models[0];
@@ -69,6 +76,7 @@ fn skips_incomplete_unknown_ambiguous_or_unmeasured_entries() {
         ("/id", json!("invalid name")),
         ("/id", json!("auto-65536")),
         ("/status/value", json!("incomplete")),
+        ("/architecture", Value::Null),
         ("/architecture/input_modalities", json!(["text", "image"])),
         ("/architecture/output_modalities", json!(["decisions"])),
         ("/architecture/output_modalities", Value::Null),
@@ -173,7 +181,8 @@ async fn automatic_and_manual_configuration_agree_without_loading_weights() {
     assert_eq!(device.state().samples, 0);
     assert!(settings("open", file.as_os_str()).await.is_err());
     for bad in ["", "0", "8091", "65536", "https://example.invalid"] {
-        assert!(settings("auto", OsStr::new(bad)).await.is_err());
+        let error = settings("auto", OsStr::new(bad)).await.unwrap_err();
+        assert_eq!(error.to_string(), USAGE);
     }
     server.abort();
 }

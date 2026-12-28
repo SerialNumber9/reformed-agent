@@ -81,25 +81,25 @@ async fn a_failed_child_cannot_repeatedly_displace_a_healthy_model() {
         server,
     } = harness().await;
     device.state().failed.push(HIGH.into());
+    let start = Instant::now();
     assert_eq!(controller.request(request()).await.unwrap(), LOW);
     device.state().failed.clear();
-    let now = Instant::now();
+    let retry_at = controller.next_retry().unwrap();
+    let failed_at = retry_at - Duration::from_secs(60);
+    assert!((start..=Instant::now()).contains(&failed_at));
     for seconds in [1, 5, 55, 59] {
         controller
-            .tick_at(now + Duration::from_secs(seconds))
+            .tick_at(failed_at + Duration::from_secs(seconds))
             .await
             .unwrap();
     }
     assert_eq!(controller.status()["main"][0]["retry_pending"], true);
     assert_eq!(device.state().log, ["load atlas-128", "load atlas-64"]);
-    controller
-        .tick_at(now + Duration::from_secs(60))
-        .await
-        .unwrap();
+    controller.tick_at(retry_at).await.unwrap();
     assert_eq!(controller.status()["main"][0]["retry_pending"], false);
     assert_eq!(device.state().active.as_deref(), Some(LOW));
     controller
-        .tick_at(now + Duration::from_secs(65))
+        .tick_at(retry_at + Duration::from_secs(5))
         .await
         .unwrap();
     assert_eq!(device.state().active.as_deref(), Some(HIGH));

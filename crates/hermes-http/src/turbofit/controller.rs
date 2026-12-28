@@ -313,4 +313,9 @@ impl Controller {
         }
         self.route(&demand, now).await.map(|_| ())
     }
+
+    #[cfg(test)]
+    pub(super) fn next_retry(&self) -> Option<Instant> {
+        self.retry_after.values().copied().min()
+    }
 }

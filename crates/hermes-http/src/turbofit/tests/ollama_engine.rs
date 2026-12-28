@@ -185,10 +185,14 @@ async fn never_dispatches_on_possible_cloud_routes_or_unverified_context() {
             device,
             server,
         } = runtime(case).await;
-        assert_eq!(
-            completion(&App::new(controller)).await,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        let app = App::new(controller);
+        assert_eq!(completion(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+        if case == Case::Unconfirmed {
+            assert_eq!(
+                app.controller.lock().await.status()["error"],
+                "Ollama did not confirm the model change"
+            );
+        }
         let state = device.state();
         assert!(state.requests.is_empty());
         assert!(state.active.is_none());
@@ -234,6 +238,10 @@ async fn leaves_another_running_revision_untouched() {
         server,
     } = runtime(Case::ChangedDigest).await;
     device.state().active = Some(CPU.into());
+    assert_eq!(
+        controller.router.catalogue().await.err(),
+        Some("Ollama is running an unknown model revision")
+    );
     assert_eq!(
         completion(&App::new(controller)).await,
         StatusCode::SERVICE_UNAVAILABLE

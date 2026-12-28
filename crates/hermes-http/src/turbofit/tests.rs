@@ -277,6 +277,11 @@ async fn pressure_sheds_context_then_model_then_residency_and_heals() {
     assert!(device.state().active.is_none());
     controller.tick().await.unwrap();
     assert_eq!(device.state().active.as_deref(), Some(HIGH));
+    // Freeing the model can restore headroom. Do not reload it on the same tick.
+    device.capacity(20_000, 6500);
+    device.state().gpu_after_release = Some(10_000);
+    controller.tick().await.unwrap();
+    assert_eq!(device.state().active.as_deref(), Some(LOW));
     controller.release().await.unwrap();
     assert!(device.state().active.is_none());
     server.abort();
@@ -326,6 +331,8 @@ async fn refuses_another_owners_resident_and_unknown_memory() {
         .unwrap_err()
         .contains("memory"));
     assert!(device.state().log.is_empty());
+    device.capacity(20_000, 10_000);
+    assert_eq!(controller.request(request()).await.unwrap(), HIGH);
     server.abort();
 }
 

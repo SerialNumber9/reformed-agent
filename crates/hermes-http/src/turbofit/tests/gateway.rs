@@ -7,12 +7,16 @@ use axum::http::{Method, Request};
 use axum::response::Response;
 
 fn call(method: Method, path: &str, body: Value) -> Request<Body> {
+    raw_call(method, path, serde_json::to_vec(&body).unwrap())
+}
+
+fn raw_call(method: Method, path: &str, body: Vec<u8>) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(path)
         .header(header::HOST, "127.0.0.1:8091")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .body(Body::from(body))
         .unwrap()
 }
 
@@ -141,7 +145,16 @@ async fn sends_one_local_request_preserving_tools_and_output_budget() {
     let ids = read(list).await;
     assert_eq!(ids["data"][0]["id"], MAIN);
     assert_eq!(ids["data"][1]["id"], AUX);
-    let mut req = call(Method::POST, CHAT, chat());
+    // Padding isolates the HTTP limit from the model's context budget.
+    let padded = |size| {
+        let mut body = serde_json::to_vec(&chat()).unwrap();
+        body.resize(size, b' ');
+        raw_call(Method::POST, CHAT, body)
+    };
+    let limit = 2 * 1024 * 1024;
+    let over = app.clone().oneshot(padded(limit + 1)).await.unwrap();
+    assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let mut req = padded(limit);
     req.headers_mut()
         .insert(header::AUTHORIZATION, "local-no-key".parse().unwrap());
     let response = app.oneshot(req).await.unwrap();
