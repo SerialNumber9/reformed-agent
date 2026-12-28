@@ -534,7 +534,7 @@ reformed import-agent codex --apply          # the same for Codex
 
 ```rust
 let agent = Agent::builder(provider)              // any LlmProvider
-    .model("gpt-4o-mini")
+    .model("gpt-6-luna")
     .tool(schema, |args| Ok(answer(args)))        // the program's own tools
     .build()?;
 let reply = agent.ask("What time is it?").await?; // reply.text, reply.ending

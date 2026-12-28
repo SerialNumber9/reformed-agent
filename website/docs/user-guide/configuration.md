@@ -1058,7 +1058,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "main"
-    model: "gpt-4o"       # or "gpt-4o-mini" for cheaper
+    model: "gpt-6-luna"
 ```
 
 **Using OpenRouter for vision** (route to any model):
