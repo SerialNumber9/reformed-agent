@@ -192,6 +192,24 @@ async fn a_broken_connection_surfaces_without_retrying_the_completion() {
 }
 
 #[tokio::test]
+async fn the_memory_monitor_exits_if_the_server_drops_its_shutdown_sender() {
+    let Harness {
+        controller, server, ..
+    } = harness().await;
+    let (sender, stopped) = oneshot::channel();
+    drop(sender);
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        watch_memory(App::new(controller), stopped),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    server.abort();
+}
+
+#[tokio::test]
 async fn the_running_monitor_yields_when_telemetry_disappears() {
     let Harness {
         mut controller,

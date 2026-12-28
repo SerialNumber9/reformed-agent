@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 const USAGE: &str =
     "usage: reformed-turbofit <setup|auto> <router-port> or <check|probe|plan|serve> <config.json>";
@@ -114,28 +115,28 @@ async fn inspect(
     Ok(setup::recommendation(config, &free, &catalogue))
 }
 
+async fn watch_memory(app: App, mut stopped: oneshot::Receiver<io::Result<()>>) -> io::Result<()> {
+    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            reason = &mut stopped => break reason.map_err(io::Error::other)?,
+            _ = interval.tick() => {
+                if let Err(reason) = app.monitor().await {
+                    tracing::warn!(reason, "local inference idle");
+                }
+            }
+        }
+    }
+}
+
 async fn serve(
     listener: TcpListener,
     app: App,
     shutdown: impl std::future::Future<Output = io::Result<()>> + Send + 'static,
 ) -> io::Result<()> {
-    let monitor = app.clone();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<io::Result<()>>();
-    let background = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        tokio::pin!(stopped);
-        loop {
-            tokio::select! {
-                reason = &mut stopped => break reason.map_err(io::Error::other)?,
-                _ = interval.tick() => {
-                    if let Err(reason) = monitor.monitor().await {
-                        tracing::warn!(reason, "local inference idle");
-                    }
-                }
-            }
-        }
-    });
+    let (stop, stopped) = oneshot::channel();
+    let background = tokio::spawn(watch_memory(app.clone(), stopped));
     let result = axum::serve(listener, app.clone().routes())
         .with_graceful_shutdown(async move {
             let _ = stop.send(shutdown.await);
