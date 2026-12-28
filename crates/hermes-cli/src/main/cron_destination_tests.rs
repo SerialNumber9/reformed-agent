@@ -18,7 +18,7 @@ async fn create_job(
         Some("create".into()),
         None,
         None,
-        None,
+        Some("0 * * * *".into()),
         Some("Fixture report".into()),
         None,
         Some(deliver.into()),

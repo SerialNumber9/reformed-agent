@@ -363,6 +363,30 @@ async fn profile_create_errors() {
 }
 
 #[tokio::test]
+async fn a_new_profile_keeps_the_settings_in_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "model: anthropic:fixture-model\npersonality: concise\nmax_turns: 7\n",
+    )
+    .unwrap();
+    for action in ["create", "use"] {
+        let args = ProfileArgs {
+            name: s("work"),
+            ..Default::default()
+        };
+        profile(tmp.path(), action, args).await.unwrap();
+        for path in [&config, &pdir(tmp.path()).join("work.yaml")] {
+            let v = load_profile_yaml(path).unwrap();
+            assert_eq!(v["model"].as_str(), Some("anthropic:fixture-model"));
+            assert_eq!(v["personality"].as_str(), Some("concise"));
+            assert_eq!(v["max_turns"].as_u64(), Some(7));
+        }
+    }
+}
+
+#[tokio::test]
 async fn profile_create_with_alias_and_clones() {
     let tmp = tempfile::tempdir().unwrap();
     profile(
@@ -378,7 +402,7 @@ async fn profile_create_with_alias_and_clones() {
     .unwrap();
     let v = load_profile_yaml(&pdir(tmp.path()).join("plain.yaml")).unwrap();
     assert_eq!(v["model"].as_str(), Some("openai:gpt-5.5"));
-    assert_eq!(v["max_turns"].as_u64(), Some(50));
+    assert_eq!(v["max_turns"].as_u64(), Some(250));
     assert_eq!(
         read_aliases(tmp.path()).get("pl").map(String::as_str),
         Some("plain")

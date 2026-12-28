@@ -68,6 +68,12 @@ pub fn set_user_config_value(
             "config key must not be empty".to_string(),
         ));
     }
+    // A blank model would replace the provider named in it too.
+    if key == "model" && value.trim().is_empty() {
+        return Err(ConfigError::ValidationError(
+            "model must not be blank; the saved model was kept".to_string(),
+        ));
+    }
 
     let config_path = home_dir.join("config.yaml");
     let env_path = home_dir.join(".env");

@@ -1658,15 +1658,21 @@ async fn run_profile(
                 out_map.remove(&overrides_key);
             }
 
-            out_map
-                .entry(serde_yaml::Value::String("model".to_string()))
-                .or_insert_with(|| serde_yaml::Value::String("openai:gpt-5.5".to_string()));
-            out_map
-                .entry(serde_yaml::Value::String("personality".to_string()))
-                .or_insert_with(|| serde_yaml::Value::String("default".to_string()));
-            out_map
-                .entry(serde_yaml::Value::String("max_turns".to_string()))
-                .or_insert_with(|| serde_yaml::Value::Number(serde_yaml::Number::from(50u64)));
+            // `profile use` writes these over the settings in use, so they start as those settings.
+            let current = load_config(cli.config_dir.as_deref())
+                .map_err(|e| AgentError::Config(e.to_string()))?;
+            let in_use = |value: Option<String>, fallback: &str| {
+                value.filter(|v| !v.trim().is_empty()).unwrap_or(fallback.into())
+            };
+            for (key, value) in [
+                ("model", in_use(current.model, "openai:gpt-5.5").into()),
+                ("personality", in_use(current.personality, "default").into()),
+                ("max_turns", serde_yaml::Value::from(current.max_turns)),
+            ] {
+                out_map
+                    .entry(serde_yaml::Value::String(key.to_string()))
+                    .or_insert(value);
+            }
 
             save_profile_yaml(&profile_path, &serde_yaml::Value::Mapping(out_map))?;
             println!(

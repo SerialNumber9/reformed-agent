@@ -30,7 +30,7 @@ That's it. `coder` is now its own Hermes profile with its own config, memory, an
 hermes profile create mybot
 ```
 
-Creates a fresh profile with bundled skills seeded. Run `mybot setup` to configure API keys, model, and gateway tokens.
+Creates a fresh profile with bundled skills seeded. Its model, personality and turn limit start as the ones in use. Run `mybot setup` to configure API keys, model, and gateway tokens.
 
 ### Clone config only (`--clone`)
 

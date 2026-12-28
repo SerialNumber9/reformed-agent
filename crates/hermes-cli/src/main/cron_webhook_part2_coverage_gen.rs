@@ -43,6 +43,7 @@
 
             CronArgs {
                 action: Some("add"),
+                job_id: Some("0 * * * *"),
                 name: Some("initial name"),
                 deliver: Some("EMAIL: inbox"),
                 repeat: Some(3),
@@ -249,6 +250,7 @@
             ] {
                 CronArgs {
                     action: Some("create"),
+                    schedule: Some("0 * * * *"),
                     name: Some(name),
                     no_agent: true,
                     script: Some(script),
@@ -351,6 +353,24 @@
                 (
                     CronArgs {
                         action: Some("create"),
+                        prompt: Some("a prompt"),
+                        ..CronArgs::default()
+                    },
+                    "cron create: give a schedule",
+                ),
+                (
+                    CronArgs {
+                        action: Some("create"),
+                        schedule: Some(" "),
+                        prompt: Some("a prompt"),
+                        ..CronArgs::default()
+                    },
+                    "cron create: give a schedule",
+                ),
+                (
+                    CronArgs {
+                        action: Some("create"),
+                        schedule: Some("0 * * * *"),
                         ..CronArgs::default()
                     },
                     "cron create: use --prompt",
@@ -358,6 +378,7 @@
                 (
                     CronArgs {
                         action: Some("create"),
+                        schedule: Some("0 * * * *"),
                         deliver: Some("unknown-target"),
                         prompt: Some("a prompt"),
                         ..CronArgs::default()
@@ -367,6 +388,7 @@
                 (
                     CronArgs {
                         action: Some("create"),
+                        schedule: Some("0 * * * *"),
                         no_agent: true,
                         script: Some(" "),
                         ..CronArgs::default()

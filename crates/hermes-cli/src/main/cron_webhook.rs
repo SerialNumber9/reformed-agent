@@ -81,7 +81,7 @@ async fn run_cron(
     all: bool,
 ) -> Result<(), AgentError> {
     let data_dir = hermes_state_root(&cli).join("cron");
-    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
+    let resolved_id = job_id.clone().or(id).filter(|s| !s.trim().is_empty());
     // Before the folder is created: reading an empty Inbox leaves nothing behind.
     if action.as_deref() == Some("inbox") {
         return cron_inbox::show(&data_dir, resolved_id.as_deref(), &mut std::io::stdout());
@@ -113,7 +113,16 @@ async fn run_cron(
             }
         }
         "create" | "add" => {
-            let schedule = schedule.unwrap_or_else(|| "0 * * * *".to_string());
+            let schedule = schedule
+                .or(job_id)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    AgentError::Config(
+                        "cron create: give a schedule, such as --schedule \"0 9 * * *\" for \
+                         9:00 every day (UTC)"
+                            .into(),
+                    )
+                })?;
             let prompt = match prompt {
                 Some(p) => p,
                 None if no_agent => "[script-only cron job]".to_string(),

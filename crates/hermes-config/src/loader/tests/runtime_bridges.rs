@@ -2,6 +2,21 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
+fn a_blank_model_is_refused_and_the_saved_model_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "model: anthropic:fixture-model\n").unwrap();
+    for blank in ["", "  "] {
+        let refused = set_user_config_value(dir.path(), "model", blank).unwrap_err();
+        assert!(refused.to_string().contains("must not be blank"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "model: anthropic:fixture-model\n"
+    );
+}
+
+#[test]
 fn set_user_config_value_routes_secret_keys_to_env() {
     use tempfile::tempdir;
 

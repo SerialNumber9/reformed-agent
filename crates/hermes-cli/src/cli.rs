@@ -739,8 +739,8 @@ pub struct CronArgs {
     /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick/inbox.
     /// `inbox` lists the results of jobs that deliver to `inbox`.
     pub action: Option<String>,
-    /// Job id (edit/delete/pause/resume/run/history/remove), or the id of the result to
-    /// print and mark read (inbox).
+    /// Job id (edit/delete/pause/resume/run/history/remove), the id of the result to print
+    /// and mark read (inbox), or the schedule (create) when --schedule is not given.
     pub job_id: Option<String>,
     /// Job id (legacy flag alias).
     #[arg(long)]
