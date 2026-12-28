@@ -149,6 +149,33 @@ fn write_deny_judges_relative_paths_from_the_terminal_directory() {
 }
 
 #[test]
+fn write_deny_covers_a_selected_home_beside_the_account_home() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let selected = tmp.path().join("selected");
+    let active = tmp.path().join("active");
+    let jobs = selected.join(".reformed-agent/cron/jobs.json");
+    std::fs::create_dir_all(jobs.parent().expect("cron folder")).expect("cron");
+    std::fs::create_dir_all(&active).expect("active");
+    with_env(
+        &[
+            ("HOME", Some(Path::new(""))),
+            ("USERPROFILE", Some(&selected)),
+            ("HERMES_HOME", Some(&active)),
+            ("HERMES_WRITE_SAFE_ROOT", None),
+        ],
+        || {
+            assert!(is_write_denied(&jobs));
+            assert!(is_write_denied(&active.join("cron/jobs.json")));
+            assert!(!is_write_denied(&selected.join("notes.txt")));
+            let protected = ProtectedPaths::current();
+            assert!(protected.contains(&jobs));
+            assert!(protected.contains(&active.join("webhooks.json")));
+            assert!(!protected.contains(&selected.join("notes.txt")));
+        },
+    );
+}
+
+#[test]
 fn write_deny_protects_the_default_home_env_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
@@ -287,7 +314,11 @@ fn covers_credential_guard_edge_helpers() {
         &["custom.key".to_string()]
     ));
     assert_eq!(store_key(Path::new(":stream")), PathBuf::from(":stream"));
-    assert!(judge_write(Path::new("~otheruser/file"), None));
+    assert!(judge_write(
+        Path::new("~otheruser/file"),
+        None,
+        StoreScope::All
+    ));
     assert_eq!(
         expand_home(Path::new("~"), Some(Path::new("/home/u"))),
         Some(PathBuf::from("/home/u"))

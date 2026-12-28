@@ -47,7 +47,7 @@ const PROJECT_ENV_NAMES: &[&str] = &[
 /// Credential files under each Hermes home (the root's and every profile's). From `mcp_auth.json` on they are
 /// this fork's: MCP server tokens, the skills hub token, paired devices' shared
 /// secrets and the memory providers' API keys.
-const CREDENTIAL_FILES: &[&str] = &[
+pub const CREDENTIAL_FILES: &[&str] = &[
     "auth.json",
     "auth.json.corrupt",
     "auth.lock",
@@ -80,7 +80,7 @@ const CREDENTIAL_FILES: &[&str] = &[
 /// Credential trees under the Hermes home. `auth` holds upstream's
 /// `auth/google_oauth.json` and this fork's `auth/tokens.json`; `weixin/accounts`
 /// holds this fork's WeChat bot tokens.
-const CREDENTIAL_DIRS: &[&str] = &[
+pub const CREDENTIAL_DIRS: &[&str] = &[
     "auth",
     "mcp-tokens",
     "browser-profile",
@@ -98,6 +98,7 @@ const CREDENTIAL_DIRS: &[&str] = &[
 
 pub(crate) fn contains_profile_data(
     root: &Path,
+    extra_markers: &[&str],
     budget: &mut ReadChainBudget,
 ) -> std::io::Result<bool> {
     let entries = match std::fs::read_dir(budget.local_profile_path(root)?) {
@@ -118,6 +119,7 @@ pub(crate) fn contains_profile_data(
         let name = name.to_string_lossy();
         for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
             .iter()
+            .chain(extra_markers)
             .chain(CREDENTIAL_FILES)
             .chain(CREDENTIAL_DIRS)
         {
@@ -252,8 +254,18 @@ impl ReadSafetyGuard {
         fs: &mut dyn profiles::InstallFs,
     ) -> Result<(Vec<String>, Vec<String>), String> {
         let mut resolve_key = |path: &Path| {
-            resolve_checked_chain(path, windows, budget, fs, "protected base")
-                .map(|resolved| deny_key(&resolved, windows, fold_case))
+            resolve_checked_chain(path, windows, budget, fs, "protected base").and_then(
+                |resolved| {
+                    let key = deny_key(&resolved, windows, fold_case);
+                    if is_filesystem_root(&key, windows) {
+                        return Err(format!(
+                            "protected base resolved to a filesystem root: {}",
+                            resolved.display()
+                        ));
+                    }
+                    Ok(key)
+                },
+            )
         };
         let hub_bases = vec![resolve_key(&home_path(active, "skills/.hub"))?];
         let mut credential_bases =
@@ -456,13 +468,26 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
-fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
+fn is_filesystem_root(key: &str, windows: bool) -> bool {
+    let sep = if windows { '\\' } else { '/' };
+    let trimmed = key.trim_end_matches(sep);
+    trimmed.is_empty() || (windows && trimmed.len() == 2 && trimmed.as_bytes()[1] == b':')
+}
+
+/// Whether `target` equals a normalized base path or lies beneath it on a segment boundary.
+#[must_use]
+pub fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
-        target == base
-            || target
-                .strip_prefix(base.as_str())
-                .is_some_and(|rest| rest.starts_with(sep))
+        if is_filesystem_root(base, windows) {
+            target.starts_with(base.as_str())
+        } else {
+            let trimmed = base.trim_end_matches(sep);
+            target == trimmed
+                || target
+                    .strip_prefix(trimmed)
+                    .is_some_and(|rest| rest.starts_with(sep))
+        }
     })
 }
 
@@ -487,7 +512,8 @@ fn home_path(home: &Path, relative: &str) -> PathBuf {
 /// canonical form adds, mapped from loopback admin shares to their drive spelling
 /// on Windows, using backslashes on Windows, and folded for case where the file
 /// system ignores it.
-fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
+#[must_use]
+pub fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
     let raw = path.to_string_lossy();
     let normalized = if windows {
         std::borrow::Cow::Owned(raw.replace('/', "\\"))

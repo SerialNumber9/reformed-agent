@@ -208,51 +208,6 @@ fn has_unclosed_inline_code(text: &str) -> bool {
 // Cross-platform format conversion (Task 18.4)
 // ---------------------------------------------------------------------------
 
-/// Escape special characters for Telegram MarkdownV2 format.
-pub fn to_telegram_markdown_v2(text: &str) -> String {
-    let special_chars = [
-        '_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!',
-    ];
-    let mut result = String::with_capacity(text.len() * 2);
-
-    let mut in_code_block = false;
-    let mut in_inline_code = false;
-    let mut chars = text.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        // Track code blocks (don't escape inside them)
-        if c == '`' {
-            if chars.peek() == Some(&'`') {
-                chars.next();
-                if chars.peek() == Some(&'`') {
-                    chars.next();
-                    in_code_block = !in_code_block;
-                    result.push_str("```");
-                    continue;
-                } else {
-                    result.push_str("``");
-                    continue;
-                }
-            } else {
-                in_inline_code = !in_inline_code;
-                result.push('`');
-                continue;
-            }
-        }
-
-        if in_code_block || in_inline_code {
-            result.push(c);
-        } else if special_chars.contains(&c) {
-            result.push('\\');
-            result.push(c);
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
-}
-
 /// Convert standard Markdown to Slack mrkdwn format.
 pub fn to_slack_mrkdwn(text: &str) -> String {
     let mut result = text.to_string();
@@ -412,36 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn test_telegram_markdown_v2_escaping() {
-        let result = to_telegram_markdown_v2("Hello_world! Test.");
-        assert!(result.contains("\\_"));
-        assert!(result.contains("\\!"));
-        assert!(result.contains("\\."));
-    }
-
-    #[test]
-    fn test_telegram_preserves_code_blocks() {
-        let result = to_telegram_markdown_v2("```\ncode_here\n```");
-        // Inside code blocks, underscores should NOT be escaped
-        assert!(result.contains("code_here"));
-    }
-
-    #[test]
-    fn test_telegram_keeps_a_command_approval_request_exact() {
-        let command = "rm -rf ./build_*.tmp && git reset --hard HEAD~1 | tee [x](y) #!";
-        let others = r#"{"workdir":"/srv/a_b","timeout":30}"#;
-        let result = to_telegram_markdown_v2(&format!(
-            "Approval needed to run this command once.\nCommand:\n```\n{command}\n```\nOther parameters:\n```\n{others}\n```\nReply /approve to run it once, or /deny."
-        ));
-        assert_eq!(
-            result,
-            format!(
-                "Approval needed to run this command once\\.\nCommand:\n```\n{command}\n```\nOther parameters:\n```\n{others}\n```\nReply /approve to run it once, or /deny\\."
-            )
-        );
-    }
-
-    #[test]
     fn test_slack_mrkdwn_conversion() {
         let result = to_slack_mrkdwn("**bold** and [link](https://example.com)");
         assert!(result.contains("*bold*"));
@@ -492,10 +417,9 @@ mod tests {
     }
 
     #[test]
-    fn test_split_unclosed_code_block_and_telegram_double_backticks() {
+    fn test_split_unclosed_code_block() {
         let unclosed = "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;";
         let chunks = split_markdown(unclosed, 24);
         assert!(chunks.len() > 1);
-        assert_eq!(to_telegram_markdown_v2("``hi.``"), "``hi\\.``");
     }
 }

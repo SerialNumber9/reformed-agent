@@ -42,12 +42,17 @@ fn visit_backup_entries<R: std::io::Read>(
     Ok(())
 }
 
+struct BackupFile {
+    name: PathBuf,
+    is_database: bool,
+}
+
 /// Copy only the compressed bytes read during preflight. A concurrent edit
 /// to the input cannot change the second pass or invalidate its budget.
 fn checked_backup(
     archive: tar::Archive<BackupReader>,
     limits: RestoreLimits,
-) -> Result<tar::Archive<BackupReader>, hermes_core::AgentError> {
+) -> Result<(tar::Archive<BackupReader>, Vec<BackupFile>), hermes_core::AgentError> {
     use std::io::{Read, Seek, Write};
 
     fn with_context<T>(step: &str, result: std::io::Result<T>) -> std::io::Result<T> {
@@ -75,13 +80,65 @@ fn checked_backup(
         copy: &mut copy,
     };
     let mut check = tar::Archive::new(flate2::read::GzDecoder::new(reader));
+    let mut members = Vec::new();
     // Decode every name before the first write, including names Windows cannot represent.
-    visit_backup_entries(&mut check, limits, |entry| {
-        entry.path().map(drop).map_err(archive_io_err)
+    visit_backup_entries(&mut check, limits, |mut entry| {
+        let name = entry.path().map_err(archive_io_err)?.into_owned();
+        if entry.header().entry_type().is_file() {
+            members.push(BackupFile {
+                name,
+                is_database: is_database(&mut entry).map_err(archive_io_err)?,
+            });
+        }
+        Ok(())
     })?;
     drop(check);
     with_context("Rewind backup snapshot", copy.rewind())?;
-    Ok(tar::Archive::new(BackupReader::new(copy)))
+    Ok((tar::Archive::new(BackupReader::new(copy)), members))
+}
+
+/// Readies the database each of `members` replaces, before anything is written.
+fn settle_replaced_databases(
+    members: &[BackupFile],
+    hermes_dir: &Path,
+    external_roots: &ExternalRestoreRoots,
+) -> Result<(), hermes_core::AgentError> {
+    let Some(hermes_resolved) = resolve_existing_prefix_io(hermes_dir).map_err(create_dir_err)?
+    else {
+        return Ok(());
+    };
+    // Whether the archive ends with a database at each target. Archives made by earlier
+    // versions can hold a log before its database.
+    let mut targets = std::collections::HashMap::new();
+    for member in members {
+        let Some(parsed) = parse_archive_member(&member.name) else {
+            continue;
+        };
+        if let Some(plan) =
+            resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, false)
+                .map_err(create_dir_err)?
+        {
+            targets.insert(plan.target, member.is_database);
+        }
+    }
+    for target in targets.keys() {
+        // An incoming log must never be paired with the old database.
+        if let Some((db, _)) = live_files::side_file_owner(target)? {
+            if targets.get(db) != Some(&true) && live_files::is_database_file(db)? {
+                return Err(hermes_core::AgentError::Config(format!(
+                    "Cannot restore a log for {} without its database. Nothing was restored.",
+                    db.display()
+                )));
+            }
+        }
+    }
+    for (target, is_database) in &targets {
+        // Even a plain archive file can replace a database with a live log.
+        if *is_database || live_files::is_database_file(target)? {
+            settle_database(target)?;
+        }
+    }
+    Ok(())
 }
 
 struct LimitedRestoreReader<'a, R> {
@@ -124,16 +181,23 @@ pub(super) fn restore_backup_archive_with_limits(
     external_roots: &ExternalRestoreRoots,
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
-    let archive = checked_backup(archive, limits)?;
+    let (archive, files) = checked_backup(archive, limits)?;
+    // A gateway can start whilst a large archive is being checked.
+    refuse_running_gateway(hermes_dir)?;
+    settle_replaced_databases(&files, hermes_dir, external_roots)?;
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
 
+/// Restores in two passes, with the files SQLite keeps beside a database last, so that a restore
+/// that stops part way cannot leave a new log beside the database it was to replace.
 fn restore_checked_backup(
-    mut archive: tar::Archive<BackupReader>,
+    archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
     external_roots: &ExternalRestoreRoots,
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
+    use std::io::Seek;
+
     std::fs::create_dir_all(hermes_dir).map_err(create_dir_err)?;
     let hermes_resolved = hermes_dir.canonicalize().map_err(create_dir_err)?;
     let mut report = RestoreReport::default();
@@ -141,51 +205,68 @@ fn restore_checked_backup(
     let mut skipped_seen: HashSet<PathBuf> = HashSet::new();
     let mut total_bytes: u64 = 0;
 
-    visit_backup_entries(&mut archive, limits, |mut entry| {
-        let entry_path = entry.path().map_err(archive_io_err)?.into_owned();
-        let entry_type = entry.header().entry_type();
-        let is_dir = entry_type.is_dir();
-        if !is_dir && !entry_type.is_file() {
-            return Ok(());
-        }
-        let Some(parsed) = parse_archive_member(&entry_path) else {
-            return Ok(());
-        };
-        let Some(plan) =
-            resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
-                .map_err(create_dir_err)?
-        else {
-            record_skipped(&parsed, is_dir, &mut skipped_seen, &mut report);
-            return Ok(());
-        };
-        if is_dir {
-            ensure_confined_dir(&plan.root, &plan.confined_rel)
+    let mut copy = archive.into_inner().into_inner();
+    let written = [false, true].into_iter().try_for_each(|side_files| {
+        copy.rewind()?;
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&copy));
+        visit_backup_entries(&mut archive, limits, |mut entry| {
+            let entry_path = entry.path().map_err(archive_io_err)?.into_owned();
+            let entry_type = entry.header().entry_type();
+            let is_dir = entry_type.is_dir();
+            if !is_dir && !entry_type.is_file() {
+                return Ok(());
+            }
+            let Some(parsed) = parse_archive_member(&entry_path) else {
+                return Ok(());
+            };
+            if live_files::side_file_owner(&parsed.normalized)?.is_some() != side_files {
+                return Ok(());
+            }
+            let Some(plan) =
+                resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
+                    .map_err(create_dir_err)?
+            else {
+                record_skipped(&parsed, is_dir, &mut skipped_seen, &mut report);
+                return Ok(());
+            };
+            if is_dir {
+                ensure_confined_dir(&plan.root, &plan.confined_rel)
+                    .map_err(confined_fs_error_to_agent)?;
+                return Ok(());
+            }
+            let meta = RestoredFileMeta {
+                restrict_secret: backup_secret_like_file(&plan.target),
+                mode: entry.header().mode().ok(),
+                mtime: entry.header().mtime().ok().filter(|secs| *secs > 0),
+            };
+            let mut bounded = LimitedRestoreReader {
+                inner: &mut entry,
+                entry_bytes: 0,
+                total_bytes: &mut total_bytes,
+                limits,
+            };
+            let outcome = write_confined_file(&plan.root, &plan.confined_rel, &mut bounded, meta)
                 .map_err(confined_fs_error_to_agent)?;
-            return Ok(());
-        }
-        let meta = RestoredFileMeta {
-            restrict_secret: backup_secret_like_file(&plan.target),
-            mode: entry.header().mode().ok(),
-            mtime: entry.header().mtime().ok().filter(|secs| *secs > 0),
-        };
-        let mut bounded = LimitedRestoreReader {
-            inner: &mut entry,
-            entry_bytes: 0,
-            total_bytes: &mut total_bytes,
-            limits,
-        };
-        let outcome = write_confined_file(&plan.root, &plan.confined_rel, &mut bounded, meta)
-            .map_err(confined_fs_error_to_agent)?;
-        record_restored_file(
-            outcome,
-            plan.is_external,
-            &mut restored_targets,
-            &mut report,
-        );
-        Ok(())
-    })?;
+            record_restored_file(
+                outcome,
+                plan.is_external,
+                &mut restored_targets,
+                &mut report,
+            );
+            Ok(())
+        })
+    });
 
-    Ok(report)
+    match written {
+        Ok(()) => Ok(report),
+        Err(hermes_core::AgentError::Io(why)) if report.restored > 0 => {
+            Err(hermes_core::AgentError::Io(format!(
+                "{why}. {} file(s) were already restored; fix the cause and import again",
+                report.restored
+            )))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(super) fn restore_backup_archive(

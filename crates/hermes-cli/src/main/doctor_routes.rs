@@ -1385,6 +1385,21 @@ async fn run_verify_provenance(
     Ok(())
 }
 
+/// Why the loader cannot use the `config.yaml` at `path`, if it cannot. Parser messages can quote
+/// the file, which may hold secrets, so this gives only the kind of fault and a syntax error's place.
+fn config_yaml_problem(path: &Path) -> Option<String> {
+    hermes_config::loader::load_from_yaml(path).err()?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return Some(format!("cannot be read: {}", e.kind())),
+    };
+    let syntax = serde_yaml::from_str::<serde_yaml::Value>(&text).err();
+    Some(match syntax.and_then(|e| e.location()) {
+        Some(at) => format!("not valid YAML: line {}, column {}", at.line(), at.column()),
+        None => "a setting is not valid".to_string(),
+    })
+}
+
 include!("doctor_routes/route_health.rs");
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

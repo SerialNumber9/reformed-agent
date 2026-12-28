@@ -579,7 +579,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
 /// know the fallback command.
 async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
     println!("Reformed Agent up");
+    #[cfg(not(target_os = "macos"))]
+    let _ = force;
     if dry_run {
+        #[cfg(target_os = "macos")]
         install_gateway_service(force, true)?;
         #[cfg(target_os = "macos")]
         if let Some(service_state) = gateway_service_status()? {
@@ -597,9 +600,9 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    install_gateway_service(force, false)?;
     #[cfg(target_os = "macos")]
     {
+        install_gateway_service(force, false)?;
         if try_start_gateway_service()? {
             println!("Gateway service started.");
         } else {
@@ -885,6 +888,31 @@ async fn configure_platform_basic_prompts(
     Ok(())
 }
 
+/// What setup says once `platform` is off in config.yaml. A start turns some platforms on again if
+/// the variable for their token is set, and the CLI sets that variable from its key in config.yaml.
+fn turned_off_notice(key: &str, label: &str, platform: &PlatformConfig) -> String {
+    let (variable, in_config) = match key {
+        "telegram" => ("TELEGRAM_BOT_TOKEN", "bot_token"),
+        "discord" => ("DISCORD_BOT_TOKEN", "bot_token"),
+        "matrix" => ("MATRIX_ACCESS_TOKEN", "access_token"),
+        "mattermost" => ("MATTERMOST_TOKEN", "token"),
+        _ => return format!("Turned off {label}. Its settings are kept."),
+    };
+    if non_empty_env(variable).is_none() {
+        return format!("Turned off {label}. Its settings are kept.");
+    }
+    let mut notice = format!(
+        "{label} is off in config.yaml, but {variable} turns it on again at the next start. \
+         To keep it off, remove {variable} from the environment and the .env file."
+    );
+    if platform.extra.contains_key(in_config) || (key == "mattermost" && platform.token.is_some()) {
+        notice.push_str(&format!(
+            " Also remove `{in_config}` under `platforms.{key}` in config.yaml, which sets it."
+        ));
+    }
+    notice
+}
+
 async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("Gateway setup wizard");
     println!("--------------------");
@@ -959,7 +987,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         .collect();
     selected.sort();
     selected.dedup();
-    if selected.is_empty() {
+    let turned_off: Vec<_> = platform_catalog
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| pre_selected.contains(idx) && !selected_result.selected.contains(idx))
+        .map(|(_, platform)| platform)
+        .collect();
+    if selected.is_empty() && turned_off.is_empty() {
         println!("No valid platforms selected.");
         return Ok(());
     }
@@ -1086,10 +1120,20 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         }
     }
 
+    let mut notices = Vec::new();
+    for (key, label) in &turned_off {
+        if let Some(platform) = disk.platforms.get_mut(*key) {
+            platform.enabled = false;
+            notices.push(turned_off_notice(key, label, platform));
+        }
+    }
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
+    for notice in notices {
+        println!("{notice}");
+    }
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
@@ -1481,7 +1525,7 @@ mod gateway_command_cov_tests {
         #[cfg(not(target_os = "macos"))]
         {
             for action in ["install", "uninstall", "migrate-legacy"] {
-                run_gateway(
+                let result = run_gateway(
                     cli_with_dir(tmp.path()),
                     Some(action.to_string()),
                     None,
@@ -1494,8 +1538,8 @@ mod gateway_command_cov_tests {
                     false,
                     false,
                 )
-                .await
-                .unwrap();
+                .await;
+                assert_eq!(result.is_err(), action == "install", "{action}");
             }
             run_up(false, true).await.unwrap();
             run_up(false, false).await.unwrap();

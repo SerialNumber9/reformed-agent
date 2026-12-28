@@ -186,14 +186,8 @@ impl GenericProvider {
         }
     }
 
-    /// Inject optional runtime hints: reasoning effort, vision preprocessing,
-    /// and service tier.
-    fn apply_runtime_hints(
-        &self,
-        body: &mut Value,
-        messages: &[Message],
-        extra_body: Option<&Value>,
-    ) {
+    /// Inject optional runtime hints: reasoning effort and service tier.
+    fn apply_runtime_hints(&self, body: &mut Value, extra_body: Option<&Value>) {
         // Reasoning effort passthrough (`low|medium|high`) using extra_body.reasoning_effort.
         if let Some(eb) = extra_body
             .and_then(|v| v.get("reasoning_effort"))
@@ -208,17 +202,6 @@ impl GenericProvider {
             .and_then(|v| v.as_str())
         {
             body["service_tier"] = serde_json::json!(st);
-        }
-
-        // Vision preprocessing: if user content contains local file-like paths,
-        // add a hint field used by downstream adapters.
-        let needs_vision_preprocess = messages.iter().any(|m| {
-            m.content.as_ref().is_some_and(|c| {
-                c.contains(".png") || c.contains(".jpg") || c.contains("data:image/")
-            })
-        });
-        if needs_vision_preprocess {
-            body["vision_preprocessed"] = serde_json::json!(true);
         }
     }
 
@@ -574,7 +557,7 @@ impl GenericProvider {
                 format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
         }
         Self::merge_extra_body_fields(&mut body, request_extra_body.as_ref());
-        self.apply_runtime_hints(&mut body, messages, request_extra_body.as_ref());
+        self.apply_runtime_hints(&mut body, request_extra_body.as_ref());
         if !native_gemini {
             provider_profiles::apply_profile_to_body(
                 profile,
@@ -988,7 +971,10 @@ impl LlmProvider for GenericProvider {
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return bounded_completion_response(resp, limit)
+                .await
+                .and_then(|json| parse_openai_response(&json))
+                .map_err(|error| mask_key_in_error(error, &api_key));
         }
         if !resp.status().is_success() {
             let status = resp.status();
@@ -996,6 +982,7 @@ impl LlmProvider for GenericProvider {
                 .text()
                 .await
                 .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -1006,7 +993,7 @@ impl LlmProvider for GenericProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json).map_err(|error| mask_key_in_error(error, &api_key))
     }
 
     fn chat_completion_stream(
@@ -1058,7 +1045,7 @@ impl LlmProvider for GenericProvider {
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
             provider.capture_nous_credits_headers(resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);

@@ -325,10 +325,15 @@ impl TelegramAdapter {
     }
 
     fn outgoing_text_for_parse_mode(&self, text: &str, parse_mode: Option<&str>) -> String {
-        match parse_mode {
-            Some(mode) if mode.eq_ignore_ascii_case("MarkdownV2") => to_telegram_markdown_v2(text),
-            _ => text.to_string(),
+        if Self::is_markdown_v2(parse_mode) {
+            to_telegram_markdown_v2(text)
+        } else {
+            text.to_string()
         }
+    }
+
+    fn is_markdown_v2(parse_mode: Option<&str>) -> bool {
+        parse_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("MarkdownV2"))
     }
 
     // -----------------------------------------------------------------------

@@ -73,6 +73,11 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
         session_token: Some("profile-session".into()),
     });
     assert_eq!(resolve_bedrock_auth(), Some(profile_auth.clone()));
+    // Requests send the session token, so an error that repeats it masks it.
+    assert_eq!(
+        map_bedrock_error(500, "bad profile-session").to_string(),
+        "LLM API error: Bedrock API error 500: bad ***"
+    );
     assert_eq!(resolve_bedrock_region(), "eu-west-1");
     std::env::set_var("AWS_PROFILE", "default");
     assert_eq!(resolve_bedrock_auth(), None);

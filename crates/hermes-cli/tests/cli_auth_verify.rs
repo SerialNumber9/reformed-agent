@@ -746,6 +746,19 @@ async fn platform_auth_status_and_logout_update_the_isolated_profile() {
         assert!(!row.enabled, "{platform}");
         assert!(row.token.is_none(), "{platform}");
     }
+
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            "platforms:\n  whatsapp:\n    enabled: true\n    access_token: {fixture}\n  discord:\n    enabled: true\n    access_token: {fixture}\n"
+        ),
+    )
+    .expect("write legacy whatsapp fixture");
+    let stdout = platform_auth(sandbox.path(), "status", "whatsapp").await;
+    assert!(stdout.contains("credential_present=true"), "{stdout}");
+    assert!(stdout.contains("enabled=true"), "{stdout}");
+    let stdout = platform_auth(sandbox.path(), "status", "discord").await;
+    assert!(stdout.contains("credential_present=false"), "{stdout}");
 }
 
 #[tokio::test]

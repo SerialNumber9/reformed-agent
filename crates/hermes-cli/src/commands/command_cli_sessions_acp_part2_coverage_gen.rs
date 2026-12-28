@@ -329,6 +329,30 @@ async fn whatsapp_status_and_art(home: &Path) {
         )
         .unwrap();
     handle_cli_whatsapp(Some("status".into())).await.unwrap();
+    std::fs::write(
+            &config,
+            "platforms:\n  whatsapp:\n    enabled: true\n    phone_number_id: fixture-phone\n    token: ''\n    access_token: ' '\n",
+        )
+        .unwrap();
+    handle_cli_whatsapp(Some("status".into())).await.unwrap();
+    let legacy: serde_yaml::Value =
+        serde_yaml::from_str("token: '  '\naccess_token: ' legacy-tok '\n").unwrap();
+    assert_eq!(whatsapp_status_token(&legacy), Some("legacy-tok"));
+    let both: serde_yaml::Value =
+        serde_yaml::from_str("token: ' new-tok '\naccess_token: 'legacy-tok'\n").unwrap();
+    assert_eq!(whatsapp_status_token(&both), Some("new-tok"));
+    let neither: serde_yaml::Value =
+        serde_yaml::from_str("token: '  '\naccess_token: ''\n").unwrap();
+    assert_eq!(whatsapp_status_token(&neither), None);
+    let non_string_fallback: serde_yaml::Value =
+        serde_yaml::from_str("token: 42\naccess_token: ' legacy-tok '\n").unwrap();
+    assert_eq!(
+        whatsapp_status_token(&non_string_fallback),
+        Some("legacy-tok")
+    );
+    let non_string_only: serde_yaml::Value =
+        serde_yaml::from_str("token: 42\naccess_token: true\n").unwrap();
+    assert_eq!(whatsapp_status_token(&non_string_only), None);
     handle_cli_whatsapp(Some("bogus".into())).await.unwrap();
     render_qr_to_terminal("");
     render_qr_to_terminal("aabbababxx");
@@ -520,7 +544,7 @@ fn claw_reports_legacy_files_and_only_cleans_after_confirmation() {
             "sessions/:         1 file(s)",
             "Shell config references found:",
             "Cleanup cancelled.",
-            "✓ Cleaned ~/.bashrc",
+            "✓ Cleaned ",
             "Cleanup complete.",
             "Claw action 'bogus' is not recognized.",
         ],
@@ -550,7 +574,7 @@ async fn claw(hermes: &Path) {
     std::fs::write(legacy.join("config.yaml"), "{}").unwrap();
     std::fs::write(legacy.join(".env"), "FIXTURE=1\n").unwrap();
     let shell = home.join(".bashrc");
-    let original = "# openclaw path\n# CLAWDBOT marker\nexport KEEP=1\n";
+    let original = "# openclaw path\nalias oc=clawdbot\nexport KEEP=1\n";
     std::fs::write(&shell, original).unwrap();
 
     handle_cli_claw(None).await.unwrap();
@@ -559,7 +583,10 @@ async fn claw(hermes: &Path) {
     assert_eq!(std::fs::read_to_string(&shell).unwrap(), original);
     handle_cli_claw(Some("cleanup".into())).await.unwrap();
     assert!(!legacy.exists());
-    assert_eq!(std::fs::read_to_string(&shell).unwrap(), "export KEEP=1\n");
+    assert_eq!(
+        std::fs::read_to_string(&shell).unwrap(),
+        "# openclaw path\n: # alias oc=clawdbot\nexport KEEP=1\n"
+    );
     handle_cli_claw(Some("bogus".into())).await.unwrap();
 }
 
@@ -588,31 +615,26 @@ async fn sessions_whatsapp_pairing_and_claw_helpers_cover_error_and_fallback_bra
     print_approved_device_secret(Some("secret-value"), false);
     print_approved_device_secret(Some("secret-value"), true);
 
-    assert!(find_openclaw_shell_refs(None).is_empty());
-    clean_openclaw_shell_refs(None, &[]);
+    assert!(find_openclaw_shell_refs(&[]).is_empty());
 
     let fake_home = dir.path().join("home");
     std::fs::create_dir(&fake_home).unwrap();
     let readonly_rc = fake_home.join(".bashrc");
     std::fs::write(&readonly_rc, "export PATH=$PATH:~/.openclaw/bin\n").unwrap();
+    let profile_home = dir.path().join("profile");
+    std::fs::create_dir(&profile_home).unwrap();
+    let profile_rc = profile_home.join(".zshrc");
+    std::fs::write(&profile_rc, "alias c=clawdbot\nexport KEEP=1\n").unwrap();
+    let found = find_openclaw_shell_refs(&[fake_home.clone(), profile_home]);
+    assert_eq!(found, [readonly_rc.clone(), profile_rc.clone()]);
+    clean_openclaw_shell_refs(&found[1..]).unwrap();
     assert_eq!(
-        find_openclaw_shell_refs(Some(&fake_home)),
-        vec![".bashrc".to_string()]
+        std::fs::read_to_string(&profile_rc).unwrap(),
+        ": # alias c=clawdbot\nexport KEEP=1\n"
     );
-    // Make .bashrc unwritable on Unix to cover clean_openclaw_shell_refs write error branch.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o444)).unwrap();
-        clean_openclaw_shell_refs(
-            Some(&fake_home),
-            &[".bashrc".to_string(), ".missing_rc".to_string()],
-        );
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    assert!(clean_openclaw_shell_refs(&[readonly_rc, fake_home.join(".missing_rc")]).is_err());
     report_openclaw_dir_status(Err("lookup failed".into()), Some(&fake_home));
-    // Removing a missing directory covers remove_openclaw_dir error branch.
-    remove_openclaw_dir(&dir.path().join("does-not-exist"));
+    assert!(finish_claw_cleanup(&dir.path().join("does-not-exist"), &[]).is_err());
 
     let item = crate::claw_migrate::MigrationItem {
         kind: "config".into(),
@@ -662,8 +684,17 @@ async fn isolated_worker() {
                 .expect(1)
                 .mount(&server)
                 .await;
+            std::fs::write(
+                home.join("config.yaml"),
+                "platforms:\n  whatsapp:\n    access_token: old-fixture-token\n",
+            )
+            .unwrap();
             whatsapp_setup_with_base(&server.uri()).await.unwrap();
-            assert!(home.join("config.yaml").exists());
+            let saved = std::fs::read_to_string(home.join("config.yaml")).unwrap();
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+            let wa = &parsed["platforms"]["whatsapp"];
+            assert_eq!(wa["token"].as_str(), Some("fixture-token"));
+            assert!(wa.get("access_token").is_none(), "{saved}");
         }
         "pairing" => pairing(&home).await,
         "pairing-lifecycle" => pairing_lifecycle(&home).await,

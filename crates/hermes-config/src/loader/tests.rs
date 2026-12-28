@@ -3,6 +3,7 @@ use std::collections::HashMap;
 // The crate's one lock for tests that change environment variables.
 use crate::managed_gateway::test_lock::ENV_LOCK;
 
+mod load_errors;
 pub(crate) mod settings_files;
 mod settings_layers;
 mod terminal_bridge_contract;
@@ -1916,4 +1917,23 @@ fn warn_keep_mode_failure_handles_ok_and_err() {
         0o644,
         target,
     );
+}
+
+#[test]
+fn no_follow_read_from_opened_allows_unchanged_and_rejects_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cfg.yaml");
+    std::fs::write(&path, "first").unwrap();
+    let (file, _) = open_regular_file_no_follow(&path, &path).unwrap();
+    let read = NoFollowRead::from_opened(file, "first".into()).unwrap();
+    atomic_write_bytes_no_follow(&path, b"second", Some(read)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+
+    let (file2, _) = open_regular_file_no_follow(&path, &path).unwrap();
+    let stale = NoFollowRead::from_opened(file2, "second".into()).unwrap();
+    let replacement = dir.path().join("replacement.yaml");
+    std::fs::write(&replacement, "external").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert!(atomic_write_bytes_no_follow(&path, b"clobber", Some(stale)).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
 }

@@ -15,8 +15,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask, AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse,
+    Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema,
+    UsageStats,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -202,7 +203,8 @@ impl LlmProvider for BedrockProvider {
         }
         let json: Value = serde_json::from_str(&payload).map_err(|err| {
             AgentError::LlmApi(format!(
-                "Bedrock response JSON parse failed: {err}; body={payload}"
+                "Bedrock response JSON parse failed: {err}; body={}",
+                mask(&payload)
             ))
         })?;
         parse_bedrock_response(&json, effective_model)

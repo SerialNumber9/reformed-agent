@@ -12,6 +12,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use tracing::debug;
 
+use hermes_config::file_safety;
 use hermes_core::errors::GatewayError;
 use hermes_tools::tools::url_safety::is_safe_url;
 
@@ -124,14 +125,24 @@ const MEDIA_DELIVERY_DENIED_HOME_SUBPATHS: &[&str] = &[
     "Library/Keychains",
 ];
 
-const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] =
-    &[".env", "auth.json", "credentials", "config.yaml"];
+const MEDIA_DELIVERY_DENIED_HERMES_FILES: &[&str] = &[
+    "credentials",
+    "config.yaml",
+    "cli-config.yaml",
+    "gateway.json",
+];
+
+/// This agent's default homes, now and before the rename, which keep their
+/// credentials even when another home is active.
+const MEDIA_DELIVERY_DEFAULT_AGENT_HOMES: [&str; 2] = [".reformed-agent", ".hermes-agent-ultra"];
 
 #[derive(Debug, Clone)]
 struct MediaDeliveryPolicy {
     home: Option<PathBuf>,
     hermes_home: PathBuf,
     hermes_root: Option<PathBuf>,
+    /// The sign-in store that `HERMES_AUTH_FILE` names.
+    auth_file: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
     denied_prefixes: Vec<PathBuf>,
     strict_mode: bool,
@@ -152,6 +163,7 @@ impl MediaDeliveryPolicy {
             home,
             hermes_home,
             hermes_root,
+            auth_file: hermes_config::paths::auth_json_override(),
             allowed_roots,
             denied_prefixes: MEDIA_DELIVERY_DENIED_PREFIXES
                 .iter()
@@ -268,11 +280,26 @@ fn strip_model_path_wrapping(raw: &str) -> Option<String> {
 }
 
 fn canonicalize_or_absolute(path: &Path) -> Option<PathBuf> {
+    canonicalize_or_absolute_for(path, cfg!(windows))
+}
+
+fn canonicalize_or_absolute_for(path: &Path, windows: bool) -> Option<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Some(canonical);
     }
     if path.is_absolute() {
         return Some(path.to_path_buf());
+    }
+    if windows {
+        let raw = path.to_string_lossy();
+        let windows_rooted = raw.starts_with(r"\\")
+            || matches!(
+                raw.as_bytes(),
+                [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic()
+            );
+        if windows_rooted {
+            return Some(path.to_path_buf());
+        }
     }
     std::env::current_dir().ok().map(|cwd| cwd.join(path))
 }
@@ -286,33 +313,81 @@ fn media_delivery_denied_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
                 .map(|subpath| home.join(subpath)),
         );
     }
-    for hermes_root in std::iter::once(&policy.hermes_home).chain(policy.hermes_root.iter()) {
-        denied.extend(
-            MEDIA_DELIVERY_DENIED_HERMES_FILES
-                .iter()
-                .map(|file| hermes_root.join(file)),
-        );
-    }
     denied
 }
 
-fn path_under_denied_prefix(resolved: &Path, policy: &MediaDeliveryPolicy) -> bool {
-    let home = policy
-        .home
-        .as_ref()
-        .and_then(|home| canonicalize_or_absolute(home));
+/// The agent's own credential stores and config files, in every agent home and
+/// named profile, and the `HERMES_AUTH_FILE` store. A folder that cannot be
+/// listed adds nothing, so ordinary files are still delivered.
+fn agent_store_paths(policy: &MediaDeliveryPolicy) -> Vec<PathBuf> {
+    let mut homes = vec![policy.hermes_home.clone()];
+    // Either spelling of the active home can show the `profiles` folder it is in.
+    homes.extend(canonicalize_or_absolute(&policy.hermes_home));
+    let install_roots: Vec<PathBuf> = homes
+        .iter()
+        .filter_map(|home| profile_install_root(home))
+        .collect();
+    homes.extend(install_roots);
+    homes.extend(policy.hermes_root.clone());
+    if let Some(home) = policy.home.as_deref() {
+        homes.extend(MEDIA_DELIVERY_DEFAULT_AGENT_HOMES.map(|name| home.join(name)));
+        homes.extend(hermes_config::paths::protected_agent_config_homes(home).unwrap_or_default());
+    }
+    let profiles: Vec<PathBuf> = homes
+        .iter()
+        .filter_map(|home| std::fs::read_dir(home.join("profiles")).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    homes.extend(profiles);
+    homes
+        .iter()
+        .flat_map(|home| {
+            MEDIA_DELIVERY_DENIED_HERMES_FILES
+                .iter()
+                .chain(file_safety::CREDENTIAL_FILES)
+                .chain(file_safety::CREDENTIAL_DIRS)
+                .map(move |file| home.join(file))
+        })
+        .chain(policy.auth_file.clone())
+        .collect()
+}
 
-    for denied in media_delivery_denied_paths(policy) {
-        let Some(resolved_denied) = canonicalize_or_absolute(&denied) else {
+/// `<root>` when `home` is `<root>/profiles/<name>`.
+fn profile_install_root(home: &Path) -> Option<PathBuf> {
+    home.parent()
+        .filter(|parent| parent.ends_with("profiles"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+fn path_under_denied_paths(
+    resolved: &Path,
+    denied_paths: &[PathBuf],
+    home: Option<&Path>,
+    windows: bool,
+    fold_case: bool,
+) -> bool {
+    let target = file_safety::deny_key(resolved, windows, fold_case);
+    let home = home
+        .and_then(|home| canonicalize_or_absolute_for(home, windows))
+        .map(|home| file_safety::deny_key(&home, windows, false));
+
+    for denied in denied_paths {
+        let Some(resolved_denied) = canonicalize_or_absolute_for(denied, windows) else {
             continue;
         };
-        if !(resolved == resolved_denied || resolved.starts_with(&resolved_denied)) {
+        let denied_key = file_safety::deny_key(&resolved_denied, windows, fold_case);
+        if !file_safety::matches_any_base(&target, std::slice::from_ref(&denied_key), windows) {
             continue;
         }
         // Root-run gateways have $HOME=/root; the home tree itself can contain
         // legitimate deliverables, while credential subpaths remain separate
-        // more-specific denylist entries.
-        if home.as_deref() == Some(resolved_denied.as_path()) {
+        // more-specific denylist entries. Compare exact case so case-sensitive
+        // volumes cannot exempt a distinct entry that folds to the same key, whilst
+        // preserving Windows drive and loopback mapping.
+        if home.as_ref() == Some(&file_safety::deny_key(&resolved_denied, windows, false)) {
             continue;
         }
         return true;
@@ -347,6 +422,28 @@ fn validate_media_delivery_path_with_policy(
         return None;
     }
 
+    // A credential that links out of a blocked folder is refused by its own name too.
+    let named = std::fs::canonicalize(expanded.parent()?)
+        .ok()?
+        .join(expanded.file_name()?);
+    let is_denied = |denied_paths: &[PathBuf]| {
+        [&resolved, &named].into_iter().any(|path| {
+            path_under_denied_paths(
+                path,
+                denied_paths,
+                policy.home.as_deref(),
+                cfg!(windows),
+                cfg!(any(windows, target_os = "macos")),
+            )
+        })
+    };
+    if hermes_tools::credential_guard::is_protected_file(&resolved)
+        || hermes_tools::credential_guard::is_protected_file(&named)
+        || is_denied(&agent_store_paths(policy))
+    {
+        return None;
+    }
+
     for root in &policy.allowed_roots {
         let Some(resolved_root) = canonicalize_or_absolute(root) else {
             continue;
@@ -356,23 +453,19 @@ fn validate_media_delivery_path_with_policy(
         }
     }
 
-    if !policy.strict_mode {
-        return (!path_under_denied_prefix(&resolved, policy)).then_some(resolved);
+    if is_denied(&media_delivery_denied_paths(policy)) {
+        return None;
     }
-
-    if !path_under_denied_prefix(&resolved, policy)
-        && file_is_recently_produced(&resolved, policy.recent_window)
-    {
-        return Some(resolved);
-    }
-
-    None
+    (!policy.strict_mode || file_is_recently_produced(&resolved, policy.recent_window))
+        .then_some(resolved)
 }
 
 /// Return a safe absolute file path for native platform media delivery.
 ///
 /// Default mode accepts existing regular files outside credential and system
-/// deny paths. Strict mode (`HERMES_MEDIA_DELIVERY_STRICT=1`) requires either a
+/// deny paths. Protected credential files and the agent's own credential stores
+/// and config files are refused even under allow roots.
+/// Strict mode (`HERMES_MEDIA_DELIVERY_STRICT=1`) requires either a
 /// Hermes/operator allow root or a freshly-produced file inside the recency
 /// window. Symlinks are resolved before allow/deny checks.
 pub fn validate_media_delivery_path(path: &str) -> Option<PathBuf> {
@@ -1137,11 +1230,42 @@ mod tests {
             home: Some(home.to_path_buf()),
             hermes_home: hermes_home.to_path_buf(),
             hermes_root: Some(home.join(".hermes")),
+            auth_file: None,
             allowed_roots: Vec::new(),
             denied_prefixes,
             strict_mode: false,
             recent_window: Duration::from_secs(MEDIA_DELIVERY_TRUST_RECENT_DEFAULT_SECONDS),
         }
+    }
+
+    /// Whether either deny list of `policy` refuses `resolved`.
+    fn path_under_denied_prefix_for(
+        resolved: &Path,
+        policy: &MediaDeliveryPolicy,
+        windows: bool,
+        fold_case: bool,
+    ) -> bool {
+        let mut denied = media_delivery_denied_paths(policy);
+        denied.extend(agent_store_paths(policy));
+        path_under_denied_paths(
+            resolved,
+            &denied,
+            policy.home.as_deref(),
+            windows,
+            fold_case,
+        )
+    }
+
+    /// Writes `path` and asserts whether `policy` lets it be sent.
+    fn assert_delivery(path: &Path, policy: &MediaDeliveryPolicy, delivered: bool) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"fixture").unwrap();
+        let roots = &policy.allowed_roots;
+        assert_eq!(
+            validate_media_delivery_path_with_policy(&path.to_string_lossy(), policy),
+            delivered.then(|| std::fs::canonicalize(path).unwrap()),
+            "{path:?} with allowed roots {roots:?}"
+        );
     }
 
     #[test]
@@ -1237,6 +1361,481 @@ mod tests {
 
         assert!(
             validate_media_delivery_path_with_policy(&link.to_string_lossy(), &policy).is_none()
+        );
+    }
+
+    #[test]
+    fn media_delivery_blocks_windows_loopback_admin_share_and_folds_case() {
+        let home = PathBuf::from(r"C:\Users\Me");
+        let hermes_home = PathBuf::from(r"C:\Users\Me\.reformed-agent");
+        let policy = test_media_policy(&home, &hermes_home, vec![PathBuf::from("C:/Users/Me")]);
+
+        for blocked in [
+            r"\\localhost\C$\Users\Me\.ssh\id_rsa",
+            r"\\?\UNC\localhost\C$\Users\Me\.ssh\id_rsa",
+            r"\\127.0.0.1\C$\Users\Me\.ssh\id_rsa",
+            r"\\?\C:\Users\Me\.SSH\id_rsa",
+            r"\\localhost\C$\Users\Me\.reformed-agent\auth.json",
+        ] {
+            assert!(
+                path_under_denied_prefix_for(Path::new(blocked), &policy, true, true),
+                "{blocked}"
+            );
+        }
+
+        // Sibling names and regular deliverables under the home stay allowed.
+        for allowed in [
+            r"\\localhost\C$\Users\Me\.ssh_other\id_rsa",
+            r"\\localhost\C$\Users\Me\work\report.pdf",
+            r"\\?\UNC\nas\media\report.pdf",
+        ] {
+            assert!(
+                !path_under_denied_prefix_for(Path::new(allowed), &policy, true, true),
+                "{allowed}"
+            );
+        }
+
+        // The home exemption also matches across loopback share vs drive spelling,
+        // while credential subpaths under that home remain denied.
+        let mut share_home_policy = policy.clone();
+        share_home_policy.home = Some(PathBuf::from(r"\\localhost\C$\Users\Me"));
+        assert!(
+            !path_under_denied_prefix_for(
+                Path::new(r"C:\Users\Me\work\report.pdf"),
+                &share_home_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "deliverable under share home"
+        );
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"C:\Users\Me\.ssh\id_rsa"),
+                &share_home_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "credential under share home"
+        );
+
+        // Without a known home, a denied home stays refused even through a loopback share.
+        let mut no_home_policy = policy;
+        no_home_policy.home = None;
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"\\localhost\C$\Users\Me\work\report.pdf"),
+                &no_home_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "denied home without a known home"
+        );
+
+        // Windows drive-root trailing separator denies everything on that drive.
+        let root_policy = test_media_policy(&home, &hermes_home, vec![PathBuf::from(r"C:\")]);
+        assert!(
+            path_under_denied_prefix_for(
+                Path::new(r"\\localhost\C$\tmp\secret.txt"),
+                &root_policy,
+                /*windows=*/ true,
+                /*fold_case=*/ true
+            ),
+            "under windows drive root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_or_absolute_for_respects_windows_flag_on_unix() {
+        let win_path = Path::new(r"C:\Users\Me");
+        assert_eq!(
+            canonicalize_or_absolute_for(win_path, /*windows=*/ true),
+            Some(win_path.to_path_buf())
+        );
+        assert_ne!(
+            canonicalize_or_absolute_for(win_path, /*windows=*/ false),
+            Some(win_path.to_path_buf())
+        );
+        let rel = Path::new("relative/file.txt");
+        assert_eq!(
+            canonicalize_or_absolute_for(rel, /*windows=*/ true),
+            Some(std::env::current_dir().unwrap().join(rel))
+        );
+    }
+
+    #[test]
+    fn home_exemption_preserves_case_and_windows_drive_equivalence() {
+        // A rooted path without a drive is absolute on Unix only.
+        #[cfg(unix)]
+        {
+            let mut mac_policy = test_media_policy(
+                Path::new("/Volumes/CaseDisk/Agent"),
+                Path::new("/Volumes/CaseDisk/Agent/.reformed-agent"),
+                vec![],
+            );
+            mac_policy.home = Some(PathBuf::from("/Volumes/CaseDisk/Agent"));
+            mac_policy.denied_prefixes = vec![PathBuf::from("/Volumes/CaseDisk/agent")];
+            assert!(path_under_denied_prefix_for(
+                Path::new("/Volumes/CaseDisk/agent"),
+                &mac_policy,
+                false,
+                true,
+            ));
+            mac_policy.denied_prefixes = vec![PathBuf::from("/Volumes/CaseDisk/Agent")];
+            assert!(!path_under_denied_prefix_for(
+                Path::new("/Volumes/CaseDisk/Agent/report.pdf"),
+                &mac_policy,
+                false,
+                true,
+            ));
+        }
+
+        let mut win_policy = test_media_policy(
+            Path::new(r"C:\Users\Agent"),
+            Path::new(r"C:\Users\Agent\.reformed-agent"),
+            vec![],
+        );
+        win_policy.home = Some(PathBuf::from(r"C:\Users\Agent"));
+        win_policy.denied_prefixes = vec![PathBuf::from(r"\\localhost\C$\Users\Agent")];
+        assert!(!path_under_denied_prefix_for(
+            Path::new(r"C:\Users\Agent\report.pdf"),
+            &win_policy,
+            true,
+            true,
+        ));
+        win_policy.denied_prefixes = vec![PathBuf::from(r"\\localhost\C$\Users\Agent\.ssh")];
+        assert!(path_under_denied_prefix_for(
+            Path::new(r"C:\Users\Agent\.ssh\id_ed25519"),
+            &win_policy,
+            true,
+            true,
+        ));
+    }
+
+    #[test]
+    fn canonicalize_or_absolute_and_allowed_roots_resolve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hermes_home = home.join(".reformed-agent");
+        let allowed = tmp.path().join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&hermes_home).unwrap();
+        let report = allowed.join("report.pdf");
+        std::fs::write(&report, b"%PDF-1.4").unwrap();
+        let canon = std::fs::canonicalize(&report).unwrap();
+        assert_eq!(canonicalize_or_absolute(&report), Some(canon.clone()));
+
+        let mut policy = test_media_policy(&home, &hermes_home, vec![allowed.clone()]);
+        policy.allowed_roots = vec![allowed];
+        assert_eq!(
+            validate_media_delivery_path_with_policy(&report.to_string_lossy(), &policy),
+            Some(canon)
+        );
+    }
+
+    #[test]
+    fn media_delivery_blocks_the_stores_of_every_default_agent_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let active = tmp.path().join("active");
+        let mut policy = test_media_policy(&home, &active, vec![home.clone()]);
+        for allowed_roots in [Vec::new(), vec![tmp.path().to_path_buf()]] {
+            policy.allowed_roots = allowed_roots;
+            for agent_home in [
+                active.clone(),
+                home.join(".reformed-agent"),
+                home.join(".hermes"),
+                home.join(".hermes-agent-ultra"),
+                home.join(".hermes-old"),
+            ] {
+                for home_or_profile in [agent_home.clone(), agent_home.join("profiles/work")] {
+                    for (file, delivered) in [
+                        ("auth.json", false),
+                        ("auth/tokens.json", false),
+                        ("mcp_auth.json", false),
+                        ("mcp-tokens/fixture.json", false),
+                        ("hub_token", false),
+                        ("config.yaml", false),
+                        ("cli-config.yaml", false),
+                        ("gateway.json", false),
+                        (".anthropic_oauth.json", false),
+                        ("webhook_subscriptions.json", false),
+                        ("weixin/accounts/fixture.json", false),
+                        ("cache/documents/report.pdf", true),
+                        ("notes.txt", true),
+                    ] {
+                        assert_delivery(&home_or_profile.join(file), &policy, delivered);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn media_delivery_blocks_the_stores_beside_an_active_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("install");
+        let mut policy = test_media_policy(
+            &tmp.path().join("home"),
+            &root.join("profiles/work"),
+            Vec::new(),
+        );
+        policy.allowed_roots = vec![tmp.path().to_path_buf()];
+
+        for (file, delivered) in [
+            ("auth.json", false),
+            ("profiles/work/auth.json", false),
+            ("profiles/other/auth.json", false),
+            ("notes.txt", true),
+            ("profiles/other/notes.txt", true),
+        ] {
+            assert_delivery(&root.join(file), &policy, delivered);
+        }
+
+        // Only a folder in `profiles` makes the folder above it an agent home.
+        policy.hermes_home = root.join("homes/work");
+        assert_delivery(&root.join("auth.json"), &policy, true);
+    }
+
+    #[test]
+    fn media_delivery_blocks_the_relocated_sign_in_store_under_an_allowed_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let keys = tmp.path().join("keys");
+        let store = keys.join("agent-login.json");
+        let home = tmp.path().join("home");
+        let mut policy = test_media_policy(&home, &home.join(".reformed-agent"), Vec::new());
+        policy.allowed_roots = vec![keys.clone()];
+
+        assert_delivery(&store, &policy, true);
+        policy.auth_file = Some(store.clone());
+        assert_delivery(&store, &policy, false);
+        assert_delivery(&keys.join("report.pdf"), &policy, true);
+    }
+
+    #[test]
+    fn media_delivery_reads_the_relocated_sign_in_store_from_the_environment() {
+        const STORE_ENV: &str = "HERMES_AUTH_FILE";
+        const CHILD_ENV: &str = "HERMES_GATEWAY_MEDIA_AUTH_FILE_CHILD";
+        const CHILD_OK: &str = "relocated store refused";
+
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let store = PathBuf::from(std::env::var_os(STORE_ENV).unwrap());
+            let report = store.with_file_name("report.pdf");
+            assert_eq!(validate_media_delivery_path(&store.to_string_lossy()), None);
+            assert_eq!(
+                validate_media_delivery_path(&report.to_string_lossy()),
+                Some(std::fs::canonicalize(&report).unwrap())
+            );
+            println!("{CHILD_OK}");
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("agent-login.json");
+        std::fs::write(&store, b"fixture").unwrap();
+        std::fs::write(tmp.path().join("report.pdf"), b"%PDF-1.4").unwrap();
+        // libtest names omit the crate name that module_path!() starts with.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        command
+            .args(["--exact", "--nocapture"])
+            .arg(format!(
+                "{module}::media_delivery_reads_the_relocated_sign_in_store_from_the_environment"
+            ))
+            .env(CHILD_ENV, "1")
+            .env(STORE_ENV, &store)
+            .env("HOME", tmp.path().join("home"))
+            .env("HERMES_HOME", tmp.path().join("home/.reformed-agent"))
+            .env(MEDIA_DELIVERY_ALLOW_DIRS_ENV, tmp.path());
+        let output = crate::test_child::run_command_bounded(&mut command, "media store child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(CHILD_OK),
+            "child exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+    }
+
+    #[test]
+    fn media_delivery_still_sends_files_when_profiles_cannot_be_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let active = home.join(".reformed-agent");
+        std::fs::create_dir_all(&active).unwrap();
+        // Listing a plain file fails on every system.
+        std::fs::write(active.join("profiles"), b"not a folder").unwrap();
+        let policy = test_media_policy(&home, &active, Vec::new());
+
+        assert_delivery(&home.join("report.pdf"), &policy, true);
+        assert_delivery(&active.join("notes.txt"), &policy, true);
+        assert_delivery(&active.join("auth.json"), &policy, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_delivery_blocks_linked_agent_stores_under_an_allowed_root() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("install");
+        let elsewhere = tmp.path().join("elsewhere");
+        let shared = tmp.path().join("shared");
+        for dir in [
+            &root.join("profiles/work"),
+            &root.join("mcp-tokens"),
+            &elsewhere,
+            &shared,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for file in [
+            &root.join("auth.json"),
+            &elsewhere.join("auth.json"),
+            &shared.join("report.pdf"),
+        ] {
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        symlink(&elsewhere, root.join("profiles/linked")).unwrap();
+        symlink(root.join("profiles/work"), tmp.path().join("current")).unwrap();
+        symlink(root.join("auth.json"), shared.join("to_store.txt")).unwrap();
+        symlink(
+            shared.join("report.pdf"),
+            root.join("mcp-tokens/server.json"),
+        )
+        .unwrap();
+
+        // A link to a profile, and a profile folder that is a link, both lead to the install root.
+        for active in [tmp.path().join("current"), root.join("profiles/linked")] {
+            let mut policy = test_media_policy(&tmp.path().join("home"), &active, Vec::new());
+            policy.allowed_roots = vec![tmp.path().to_path_buf()];
+            for (path, delivered) in [
+                (root.join("auth.json"), false),
+                (elsewhere.join("auth.json"), false),
+                (shared.join("to_store.txt"), false),
+                (root.join("mcp-tokens/server.json"), false),
+                (shared.join("report.pdf"), true),
+            ] {
+                assert_eq!(
+                    validate_media_delivery_path_with_policy(&path.to_string_lossy(), &policy),
+                    delivered.then(|| std::fs::canonicalize(&path).unwrap()),
+                    "{path:?} with home {active:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn media_delivery_blocks_protected_credential_files_even_under_allowed_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hermes_home = home.join(".reformed-agent");
+        let allowed = tmp.path().join("allowed");
+        std::fs::create_dir_all(home.join("certs")).unwrap();
+        std::fs::create_dir_all(home.join("deploy")).unwrap();
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&hermes_home).unwrap();
+        let server_key = home.join("certs/server.key");
+        let upper_key = home.join("certs/API.KEY");
+        let deploy_env = home.join("deploy/.env.production");
+        let allowed_env = allowed.join(".env.production");
+        let allowed_upper_env = allowed.join(".ENV.LOCAL");
+        let home_report = home.join("report.pdf");
+        let allowed_report = allowed.join("report.pdf");
+        for path in [
+            &server_key,
+            &upper_key,
+            &deploy_env,
+            &allowed_env,
+            &allowed_upper_env,
+            &home_report,
+            &allowed_report,
+        ] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let mut policy = test_media_policy(&home, &hermes_home, vec![home.clone()]);
+        policy.allowed_roots = vec![allowed];
+
+        for blocked in [
+            &server_key,
+            &upper_key,
+            &deploy_env,
+            &allowed_env,
+            &allowed_upper_env,
+        ] {
+            assert_eq!(
+                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy),
+                None
+            );
+        }
+        for ok in [&home_report, &allowed_report] {
+            assert_eq!(
+                validate_media_delivery_path_with_policy(&ok.to_string_lossy(), &policy),
+                Some(std::fs::canonicalize(ok).unwrap())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn media_delivery_blocks_symlinks_to_or_named_as_protected_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let hermes_home = home.join(".reformed-agent");
+        let allowed = tmp.path().join("allowed");
+        let ssh_dir = home.join(".ssh");
+        std::fs::create_dir_all(home.join("certs")).unwrap();
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&hermes_home).unwrap();
+        let server_key = home.join("certs/server.key");
+        let allowed_report = allowed.join("report.pdf");
+        std::fs::write(&server_key, b"fixture key").unwrap();
+        std::fs::write(&allowed_report, b"%PDF-1.4").unwrap();
+        let outside_link = home.join("deliverable.txt");
+        let allowed_link = allowed.join("deliverable.txt");
+        let named_link = allowed.join(".env.production");
+        let safe_parent = home.join("safe_link");
+        let ssh_note = ssh_dir.join("note.txt");
+        std::os::unix::fs::symlink(&server_key, &outside_link).unwrap();
+        std::os::unix::fs::symlink(&server_key, &allowed_link).unwrap();
+        std::os::unix::fs::symlink(&allowed_report, &named_link).unwrap();
+        std::os::unix::fs::symlink(&ssh_dir, &safe_parent).unwrap();
+        std::os::unix::fs::symlink(&allowed_report, &ssh_note).unwrap();
+        let via_safe_parent = safe_parent.join("note.txt");
+        // Non-is_protected_file denied dir exercises the denied-prefix check on both paths.
+        let docker_dir = home.join(".docker");
+        let other_dir = tmp.path().join("other");
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let docker_note = docker_dir.join("note.txt");
+        let outside_report = other_dir.join("report.pdf");
+        std::fs::write(&docker_note, b"fixture").unwrap();
+        std::fs::write(&outside_report, b"%PDF-1.4").unwrap();
+        let docker_to_outside = docker_dir.join("report.pdf");
+        let outside_to_docker = other_dir.join("to_docker.txt");
+        std::os::unix::fs::symlink(&outside_report, &docker_to_outside).unwrap();
+        std::os::unix::fs::symlink(&docker_note, &outside_to_docker).unwrap();
+
+        let mut policy = test_media_policy(&home, &hermes_home, vec![home.clone()]);
+        policy.allowed_roots = vec![allowed];
+
+        for blocked in [
+            &outside_link,
+            &allowed_link,
+            &named_link,
+            &via_safe_parent,
+            &docker_to_outside,
+            &outside_to_docker,
+        ] {
+            assert_eq!(
+                validate_media_delivery_path_with_policy(&blocked.to_string_lossy(), &policy),
+                None
+            );
+        }
+        assert_eq!(
+            validate_media_delivery_path_with_policy(&outside_report.to_string_lossy(), &policy),
+            Some(std::fs::canonicalize(&outside_report).unwrap())
         );
     }
 

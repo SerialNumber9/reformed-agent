@@ -6,6 +6,7 @@ include!("adapter_impl/media_delivery.rs");
 include!("adapter_impl/polling.rs");
 include!("adapter_impl/message_parsing.rs");
 include!("adapter_impl/files_admin.rs");
+include!("adapter_impl/approval_text.rs");
 include!("adapter_impl/image_approval.rs");
 include!("adapter_impl/http_helpers.rs");
 

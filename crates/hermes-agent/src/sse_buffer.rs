@@ -1,6 +1,6 @@
 //! Splits a server-sent-events byte stream into event blocks.
 
-use hermes_core::AgentError;
+use hermes_core::{secret_values::mask_with, AgentError};
 
 /// The event blocks of a streaming response, read chunk by chunk.
 pub(crate) struct SseEvents {
@@ -10,14 +10,18 @@ pub(crate) struct SseEvents {
 
 impl SseEvents {
     /// Starts reading the response's events, or returns its error status
-    /// with the body text.
-    pub(crate) async fn open(response: reqwest::Response) -> Result<Self, AgentError> {
+    /// with the body text, in which `api_key` is masked.
+    pub(crate) async fn open(
+        response: reqwest::Response,
+        api_key: &str,
+    ) -> Result<Self, AgentError> {
         let status = response.status();
         if !status.is_success() {
             let body_text = response
                 .text()
                 .await
                 .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = mask_with(&body_text, api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -150,7 +154,7 @@ mod tests {
         let response =
             serve(b"HTTP/1.1 200 OK\r\ncontent-length: 25\r\n\r\ndata: 1\n\ndata: 2\n\ndata: 3")
                 .await;
-        let mut events = SseEvents::open(response).await.unwrap();
+        let mut events = SseEvents::open(response, "").await.unwrap();
         assert_eq!(events.next().await.unwrap().unwrap(), "data: 1");
         assert_eq!(events.next().await.unwrap().unwrap(), "data: 2");
         assert!(events.next().await.is_none());
@@ -161,7 +165,7 @@ mod tests {
     async fn an_error_status_is_reported_with_its_body() {
         let response =
             serve(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\n\r\nbusy").await;
-        let error = SseEvents::open(response)
+        let error = SseEvents::open(response, "")
             .await
             .err()
             .expect("a 503 response opened as an event stream");
@@ -177,7 +181,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n20\r\ndata",
         )
         .await;
-        let mut events = SseEvents::open(response).await.unwrap();
+        let mut events = SseEvents::open(response, "").await.unwrap();
         assert_eq!(events.next().await.unwrap().unwrap(), "data: 1");
         let error = events.next().await.unwrap().unwrap_err();
         assert!(error.to_string().contains("Stream read error"), "{error}");

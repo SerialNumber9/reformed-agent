@@ -1788,8 +1788,9 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         serde_yaml::Value::String("business_account_id".into()),
         serde_yaml::Value::String(business_account_id),
     );
+    wa_map.remove(serde_yaml::Value::String("access_token".into()));
     wa_map.insert(
-        serde_yaml::Value::String("access_token".into()),
+        serde_yaml::Value::String("token".into()),
         serde_yaml::Value::String(access_token),
     );
     wa_map.insert(
@@ -1813,6 +1814,16 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
     println!("Phone Number ID: {}", phone_number_id);
     println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
+}
+
+fn whatsapp_status_token(wa_cfg: &serde_yaml::Value) -> Option<&str> {
+    ["token", "access_token"].into_iter().find_map(|key| {
+        wa_cfg
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    })
 }
 
 /// Check whether WhatsApp is configured and verify connectivity.
@@ -1846,11 +1857,8 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let has_token = wa_cfg
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(|t| !t.is_empty())
-                .unwrap_or(false);
+            let token = whatsapp_status_token(wa_cfg);
+            let has_token = token.is_some();
 
             println!("WhatsApp Status");
             println!("---------------");
@@ -1862,8 +1870,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 if has_token { "present" } else { "missing" }
             );
 
-            if has_token {
-                let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
+            if let Some(token) = token {
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
                 let connectivity = reqwest::Client::new()
@@ -2115,11 +2122,11 @@ fn claw_status_cmd() {
     report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
 
     // Also check for PATH entries in shell configs
-    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    let found_refs = find_openclaw_shell_refs(home.as_slice());
     if !found_refs.is_empty() {
         println!("\n  Shell config references found:");
         for f in &found_refs {
-            println!("    ~/{}", f);
+            println!("    {}", f.display());
         }
     }
 }
@@ -2171,10 +2178,12 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     println!("  Contains:  ~{} file(s)\n", file_count);
 
     // Check shell configs
-    let home = dirs::home_dir();
-    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    let affected_shells = find_openclaw_shell_refs(dirs::home_dir().as_slice());
     for f in &affected_shells {
-        println!("  Shell config: ~/{} (contains openclaw references)", f);
+        println!("  Shell config: {}", f.display());
+    }
+    if !affected_shells.is_empty() {
+        println!("Cleanup backs up files it changes and disables standalone commands. Check other references manually.");
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2191,12 +2200,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
         return Ok(());
     }
 
-    // Remove the directory
-    remove_openclaw_dir(&source_dir);
-
-    // Clean shell configs
-    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
-
+    finish_claw_cleanup(&source_dir, &affected_shells)?;
     println!("\nCleanup complete.");
     Ok(())
 }
@@ -2354,23 +2358,6 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
     }
 }
 
-fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
-    let Some(h) = home else {
-        return Vec::new();
-    };
-    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-    let mut found_refs = Vec::new();
-    for f in &shell_files {
-        let path = h.join(f);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.contains("openclaw") || content.contains("clawdbot") {
-                found_refs.push(f.to_string());
-            }
-        }
-    }
-    found_refs
-}
-
 fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     if !result.migrated.is_empty() {
         println!("Migrated:");
@@ -2414,34 +2401,14 @@ fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     );
 }
 
-fn remove_openclaw_dir(source_dir: &Path) {
-    match std::fs::remove_dir_all(source_dir) {
-        Ok(_) => println!("  ✓ Removed {}", source_dir.display()),
-        Err(e) => println!("  ✗ Failed to remove {}: {}", source_dir.display(), e),
-    }
-}
-
-fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
-    let Some(h) = home else {
-        return;
-    };
-    for f in affected_shells {
-        let path = h.join(f);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let cleaned: Vec<&str> = content
-                .lines()
-                .filter(|line| {
-                    let lower = line.to_lowercase();
-                    !lower.contains("openclaw") && !lower.contains("clawdbot")
-                })
-                .collect();
-            let new_content = cleaned.join("\n") + "\n";
-            match std::fs::write(&path, new_content) {
-                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
-            }
-        }
-    }
+fn finish_claw_cleanup(
+    source_dir: &Path,
+    affected_shells: &[PathBuf],
+) -> Result<(), hermes_core::AgentError> {
+    clean_openclaw_shell_refs(affected_shells)?;
+    std::fs::remove_dir_all(source_dir)?;
+    println!("  ✓ Removed {}", source_dir.display());
+    Ok(())
 }
 
 /// Recursively count files in a directory.
@@ -2461,6 +2428,10 @@ fn count_files_recursive(dir: &std::path::Path) -> usize {
 }
 
 include!("command_cli_sessions_acp/acp_backup.rs");
+
+#[path = "command_cli_sessions_acp/openclaw_shell.rs"]
+mod openclaw_shell;
+use openclaw_shell::{clean_openclaw_shell_refs, find_openclaw_shell_refs};
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_sessions_acp_coverage_gen.rs"]

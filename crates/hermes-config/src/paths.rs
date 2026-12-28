@@ -13,6 +13,23 @@ const UPSTREAM_HOME_DIR: &str = ".hermes";
 
 /// Protect the canonical profile even when a different one is active, plus earlier installations.
 pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, &[])
+}
+
+/// As [`protected_agent_homes`], also including earlier installations that hold only `config.yaml`.
+pub fn protected_agent_config_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, &["config.yaml"])
+}
+
+/// As [`protected_agent_homes`], also including earlier installations that hold only `webhooks.json` or `cron/`.
+pub fn protected_agent_write_deny_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, &["webhooks.json", "cron"])
+}
+
+fn protected_agent_homes_matching(
+    user_home: &Path,
+    extra_markers: &[&str],
+) -> std::io::Result<Vec<PathBuf>> {
     let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
     let mut budget = crate::file_safety::ReadChainBudget::default();
     let entries = match std::fs::read_dir(budget.local_profile_path(user_home)?) {
@@ -28,7 +45,7 @@ pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> 
         // Charged only for candidates, so a crowded home folder is still listed.
         budget.visit_profile_entry()?;
         let path = entry.path();
-        if crate::file_safety::contains_profile_data(&path, &mut budget)? {
+        if crate::file_safety::contains_profile_data(&path, extra_markers, &mut budget)? {
             homes.push(user_home.join(entry.file_name()));
         }
     }
@@ -301,14 +318,19 @@ pub fn normalize_hermes_home_env() {
     }
 }
 
-/// The user's home directory: `HOME`, else `USERPROFILE`, ignoring empty
-/// values; `.` when neither is set.
-pub fn user_home_dir() -> PathBuf {
+/// The home the environment names: `HOME`, else `USERPROFILE`, ignoring
+/// empty values.
+pub fn env_home_dir() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|home| !home.is_empty())
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .map(PathBuf::from)
+}
+
+/// The user's home directory: [`env_home_dir`], else `.`.
+pub fn user_home_dir() -> PathBuf {
+    env_home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).

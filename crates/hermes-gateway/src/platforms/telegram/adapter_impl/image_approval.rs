@@ -65,18 +65,32 @@ impl TelegramAdapter {
         reply_to_message_id: Option<i64>,
         message_thread_id: Option<i64>,
     ) -> Result<Vec<i64>, GatewayError> {
-        let command = truncate_chars(&request.command, 1800);
-        let description = truncate_chars(&request.description, 1200);
-        // Only a tap from this chat may answer an interactive card. An `@username` target has no
-        // numeric id to compare, so send a non-interactive notice instead of unusable buttons.
-        let Ok(card_chat) = Self::split_gateway_chat_thread(chat_id)
+        let card_chat = Self::split_gateway_chat_thread(chat_id)
             .0
             .trim()
-            .parse::<i64>()
-        else {
-            let text = format!(
-                "*Command approval required*\n\nCommand:\n`{command}`\n\nReason: {description}\n\nReply with `/approve` or `/deny`."
+            .parse::<i64>();
+        let text = approval_card_text(request, card_chat.is_ok());
+        if let Some(reason) = approval_refusal_reason(request, &text) {
+            // Nobody may approve what they cannot read, so the waiting command is denied now.
+            approval::resolve_gateway_approval_card(
+                &request.session_key,
+                ApprovalChoice::Deny,
+                &request.request_id,
             );
+            return self
+                .send_text_inner(
+                    chat_id,
+                    &approval_refusal_notice(request, reason),
+                    None,
+                    reply_to_message_id,
+                    None,
+                    message_thread_id,
+                )
+                .await;
+        }
+        // Only a tap from this chat may answer an interactive card. An `@username` target has no
+        // numeric id to compare, so send a non-interactive notice instead of unusable buttons.
+        let Ok(card_chat) = card_chat else {
             return self
                 .send_text_inner(
                     chat_id,
@@ -102,9 +116,6 @@ impl TelegramAdapter {
                 ),
             );
 
-        let text = format!(
-            "*Command approval required*\n\nCommand:\n`{command}`\n\nReason: {description}"
-        );
         let keyboard = InlineKeyboardMarkup {
             inline_keyboard: vec![
                 vec![
