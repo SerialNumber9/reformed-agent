@@ -18,13 +18,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
-use hermes_core::errors::GatewayError;
+use hermes_core::errors::{GatewayError, SendErrorKind};
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 
 use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
-use crate::format::to_telegram_markdown_v2;
+use crate::telegram_markdown::split::{sent_len, split_telegram_markdown_v2};
+use crate::telegram_markdown::{escape_markdown, to_telegram_markdown_v2};
 
 /// Maximum message length for Telegram (4096 characters).
 const MAX_MESSAGE_LENGTH: usize = 4096;
