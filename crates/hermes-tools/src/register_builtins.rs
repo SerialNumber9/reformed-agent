@@ -1666,6 +1666,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// A tool guarded on a resource URI runs only for one that is read from another host.
+    #[test]
+    fn a_resource_tool_runs_only_for_remote_uris_under_a_non_local_backend() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let _alias = EnvGuard::remove("TERMINAL_BACKEND");
+        let _terminal_env = EnvGuard::set("TERMINAL_ENV", "docker");
+        let tool = HostOnly(Arc::new(Ran), &[HostParam::RemoteResourceUri("uri")]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let run = |uri: Value| runtime.block_on(tool.execute(serde_json::json!({ "uri": uri })));
+        for uri in [
+            "https://example.com/a",
+            "http://example.com/a",
+            "pr://owner/repo/7",
+            "issue://owner/repo/7",
+        ] {
+            assert_eq!(run(uri.into()).unwrap(), "ran", "{uri}");
+        }
+        assert_eq!(run(Value::Null).unwrap(), "ran");
+        for uri in [
+            serde_json::json!(""),
+            serde_json::json!("  "),
+            serde_json::json!("notes/a/b"),
+            serde_json::json!("file:///etc/hostname"),
+            serde_json::json!("pr://7"),
+            serde_json::json!("pr://owner/repo"),
+            serde_json::json!("issue://owner//repo/"),
+            serde_json::json!("pr://owner/repo/7/8"),
+            serde_json::json!(7),
+        ] {
+            let err = run(uri.clone()).unwrap_err().to_string();
+            assert!(err.contains("terminal backend"), "{uri}: {err}");
+        }
+    }
+
     /// A tool guarded on a parameter that is always a path refuses any value
     /// for it, a web URL or a value of another JSON type included, and runs
     /// without it or with it null.

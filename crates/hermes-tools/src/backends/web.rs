@@ -429,37 +429,6 @@ impl WebExtractBackend for SearchOnlyExtractBackend {
     }
 }
 
-/// Checks every direct and redirect target at connect time via
-/// `SafePublicDnsResolver`, while exempting explicitly configured proxy hosts
-/// (from `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`) so private-address corporate
-/// or loopback proxies continue to work.
-struct CheckedUnlessProxy(crate::tools::url_safety::SafePublicDnsResolver);
-
-impl reqwest::dns::Resolve for CheckedUnlessProxy {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        if !is_extract_proxy_host(name.as_str()) {
-            return self.0.resolve(name);
-        }
-        Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let addrs: reqwest::dns::Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
-            Ok(addrs)
-        })
-    }
-}
-
-fn is_extract_proxy_host(name: &str) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    crate::backends::vision::PROXY_ENV
-        .iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .any(|proxy| {
-            let address = proxy.split_once("://").map_or(&*proxy, |(_, rest)| rest);
-            url::Url::parse(&format!("http://{address}"))
-                .is_ok_and(|url| url.host_str() == Some(&lowered))
-        })
-}
-
 impl SimpleExtractBackend {
     pub fn new() -> Self {
         Self {
@@ -469,10 +438,11 @@ impl SimpleExtractBackend {
 
     fn http_client(&self) -> &Client {
         self.client.get_or_init(|| {
-            let resolver =
-                CheckedUnlessProxy(crate::tools::url_safety::SafePublicDnsResolver::new(
+            let resolver = crate::tools::ultra_features::CheckedUnlessProxy(
+                crate::tools::url_safety::SafePublicDnsResolver::new(
                     crate::tools::url_safety::CheckedFetchPolicy::HonorPrivateUrlsConfig,
-                ));
+                ),
+            );
             Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("hermes-agent/1.0")
@@ -606,10 +576,6 @@ async fn read_extract_response(
     }
 
     if truncated {
-        let original_size = declared_len
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&n| n > MAX_EXTRACT_BYTES)
-            .unwrap_or(MAX_EXTRACT_BYTES + 1);
         let text = String::from_utf8_lossy(&bytes);
         let quality = source_quality_for_url(url);
         let result = json!({
@@ -617,7 +583,8 @@ async fn read_extract_response(
             "content_type": content_type,
             "content": redact_web_content(&text),
             "truncated": true,
-            "original_size": original_size,
+            // Null when the server did not declare a length.
+            "original_size": declared_len,
             "source_quality": quality.label,
             "source_quality_score": quality.score,
             "source_quality_reason": quality.reason,
@@ -1887,60 +1854,46 @@ mod redirect_tests {
     }
 
     #[tokio::test]
-    async fn read_extract_response_caps_streamed_body_without_unbounded_buffering() {
+    async fn read_extract_response_caps_the_body_and_reports_only_a_declared_size() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let oversized_len = MAX_EXTRACT_BYTES + 256 * 1024;
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut req_buf = [0u8; 1024];
-            let _ = stream.read(&mut req_buf).await;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {oversized_len}\r\n\r\n"
-            );
-            let _ = stream.write_all(header.as_bytes()).await;
-            let chunk = vec![b'a'; 64 * 1024];
-            for _ in 0..(oversized_len / chunk.len()) {
-                if stream.write_all(&chunk).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        let url = format!("http://{addr}/big");
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let resp = client.get(&url).send().await.unwrap();
-        let raw = read_extract_response(resp, &url, later()).await.unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed["truncated"], true);
-        assert_eq!(parsed["original_size"], oversized_len);
-        assert_eq!(parsed["content"].as_str().unwrap().len(), MAX_EXTRACT_BYTES);
-        server.abort();
-    }
-
-    #[test]
-    fn extract_proxy_host_exemption_matches_configured_proxy_only() {
-        let _guard = crate::tools::url_safety::ENV_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let saved: Vec<(&str, Option<std::ffi::OsString>)> = crate::backends::vision::PROXY_ENV
-            .iter()
-            .map(|k| (*k, std::env::var_os(k)))
-            .collect();
-        for k in crate::backends::vision::PROXY_ENV {
-            std::env::remove_var(k);
-        }
-        assert!(!is_extract_proxy_host("localhost"));
-        std::env::set_var("HTTPS_PROXY", "http://localhost:7890");
-        assert!(is_extract_proxy_host("localhost"));
-        assert!(!is_extract_proxy_host("metadata.google.internal"));
-        for (k, v) in saved {
-            if let Some(val) = v {
-                std::env::set_var(k, val);
+        for (declared, size) in [
+            (true, MAX_EXTRACT_BYTES),
+            (true, MAX_EXTRACT_BYTES + 1),
+            (false, MAX_EXTRACT_BYTES),
+            (false, MAX_EXTRACT_BYTES + 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/big", listener.local_addr().unwrap());
+            let length = if declared {
+                format!("Content-Length: {size}\r\n")
             } else {
-                std::env::remove_var(k);
+                String::new()
+            };
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let head = format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                // The client hangs up part way through an oversized body.
+                let _ = stream.write_all(&vec![b'a'; size]).await;
+                let _ = stream.shutdown().await;
+            });
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let resp = client.get(&url).send().await.unwrap();
+            let raw = read_extract_response(resp, &url, later()).await.unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let case = format!("declared {declared}, {size} bytes");
+            let content = parsed["content"].as_str().unwrap();
+            assert_eq!(content.len(), MAX_EXTRACT_BYTES, "{case}");
+            if size == MAX_EXTRACT_BYTES {
+                assert_eq!(parsed["truncated"], false, "{case}");
+                assert_eq!(parsed["size"], size, "{case}");
+            } else {
+                assert_eq!(parsed["truncated"], true, "{case}");
+                let reported = declared.then_some(size);
+                assert_eq!(parsed["original_size"], json!(reported), "{case}");
             }
         }
     }

@@ -206,7 +206,7 @@ async fn github_resources_are_requested_under_the_agents_name() {
         .mount(&api)
         .await;
     let base = api.uri();
-    let read = |spec: &'static str| github_resource_at(&base, "pulls", spec);
+    let read = |spec: &'static str| github_resource_at(&base, "pulls", spec, WEB_RESOURCE_TIMEOUT);
     assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
     let missing = read("owner/repo/8").await.unwrap_err().to_string();
     assert!(missing.contains("GitHub returned 404"), "{missing}");
@@ -608,7 +608,7 @@ fn output_minimizer_keeps_errors_warnings_and_tail() {
 fn first_run_scan_finds_agent_files() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("AGENTS.md"), "rules").unwrap();
-    let findings = scan_agent_configs(tmp.path(), 100);
+    let findings = scan_agent_configs(&HostReadGuard::new(), tmp.path(), 100);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].surface, "codex-agents");
 }
@@ -660,63 +660,26 @@ fn a_skill_resource_from_a_revoked_repository_is_refused() {
 }
 
 #[tokio::test]
-async fn ultra_feature_security_hardening_blocks_traversal_ssrf_and_option_injection() {
+async fn branch_names_and_protected_reads_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let state = UltraFeatureState::new(tmp.path().join("state"));
 
-    // GitHub pr:// / issue:// spec validation rejects traversal, query/fragment, and non-numeric numbers.
-    for bad in [
-        "owner/../user",
-        "owner/repo/1?foo=bar",
-        "owner/repo/1#frag",
-        "owner/repo/abc",
-        "owner/repo/1%2f..",
+    // ultra-feature-12 refuses a branch name that git could read as an option or a revision.
+    for branch in [
+        "", "--orphan", "a..b", "a b", "a\u{7}b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b",
     ] {
-        assert!(
-            parse_github_spec(bad).is_err(),
-            "github spec {bad:?} should be rejected"
-        );
-    }
-
-    // skill:// refuses directory traversal escaping skill roots.
-    let outside = tmp.path().join("outside");
-    let root = tmp.path().join("skills");
-    fs::create_dir_all(&outside).unwrap();
-    fs::create_dir_all(&root).unwrap();
-    fs::write(outside.join("SKILL.md"), "escaped").unwrap();
-    let skill_err = read_skill_from(vec![root.clone()], "../outside")
+        let refused = subagent_workspace(
+            json!({"action": "create", "id": "x", "git_worktree": true, "branch": branch}),
+            &state,
+        )
+        .await
         .unwrap_err()
         .to_string();
-    assert!(
-        skill_err.contains("escapes skill roots"),
-        "expected traversal rejection: {skill_err}"
-    );
-
-    // ultra-feature-7 connect_initialize rejects metadata, private LAN, and port 0.
-    for params in [
-        json!({"action": "connect_initialize", "host": "169.254.169.254", "port": 80}),
-        json!({"action": "connect_initialize", "host": "10.0.0.1", "port": 4711}),
-        json!({"action": "connect_initialize", "host": "metadata.google.internal", "port": 80}),
-        json!({"action": "connect_initialize", "host": "127.0.0.1", "port": 0}),
-    ] {
         assert!(
-            debug_probe(params.clone()).await.is_err(),
-            "DAP connect_initialize should refuse {params}"
+            refused.contains("invalid git branch name"),
+            "{branch}: {refused}"
         );
     }
-
-    // ultra-feature-12 subagent_workspace rejects leading-dash git branch option injection.
-    let branch_err = subagent_workspace(
-        json!({"action": "create", "id": "sa-opt", "git_worktree": true, "branch": "--orphan"}),
-        &state,
-    )
-    .await
-    .unwrap_err()
-    .to_string();
-    assert!(
-        branch_err.contains("invalid git branch name"),
-        "{branch_err}"
-    );
 
     // ultra-feature-3/4 refuse reading protected credential paths.
     let ssh_dir = tmp.path().join(".ssh");
@@ -737,3 +700,4 @@ async fn ultra_feature_security_hardening_blocks_traversal_ssrf_and_option_injec
 }
 
 include!("tests/repository_and_edge_cases.rs");
+include!("tests/access_rules.rs");

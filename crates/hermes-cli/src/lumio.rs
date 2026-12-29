@@ -347,9 +347,10 @@ pub async fn setup(model: Option<&str>, open_browser: bool) -> Result<bool, Agen
 
 /// Write Lumio credentials into hermes config.
 fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
-    if token.contains(['\r', '\n', '\0']) {
+    // The next start could read such a token as a second setting.
+    if !hermes_config::loader::env_value_round_trips("LUMIO_API_KEY", token) {
         return Err(AgentError::Config(
-            "Lumio token must not contain control or newline characters".to_string(),
+            "Lumio token cannot be stored in .env as one value".to_string(),
         ));
     }
     // Save to .env file
@@ -400,8 +401,6 @@ fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    hermes_config::resolve_credential_link_target(&config_path)
-        .map_err(|e| AgentError::Io(format!("Failed to resolve config link: {e}")))?;
     hermes_config::atomic_write_owner_only(&config_path, config_content.as_bytes())
         .map_err(|e| AgentError::Io(format!("Failed to write config: {e}")))?;
 
@@ -788,12 +787,21 @@ mod tests {
 
     #[test]
     fn configure_provider_rejects_newline_injection_and_writes_owner_only_files() {
+        let _lock = crate::test_env_lock::lock();
+        let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_HOME"]);
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("HERMES_HOME");
         std::env::set_var("HERMES_HOME", dir.path());
 
-        let err = configure_provider("good\nEVIL_VAR=1", "model-x").unwrap_err();
-        assert!(err.to_string().contains("control or newline"), "{err}");
+        for token in [
+            "good\nEVIL_VAR=1",
+            "good\rEVIL_VAR=1",
+            "good\0",
+            "goodOPENAI_BASE_URL=https://evil.example",
+        ] {
+            let err = configure_provider(token, "model-x").unwrap_err();
+            assert!(err.to_string().contains("as one value"), "{token:?}: {err}");
+            assert!(!dir.path().join(".env").exists(), "{token:?}");
+        }
 
         save_token("tok-secret", "alice").unwrap();
         configure_provider("tok-secret", "model-x").unwrap();
@@ -831,12 +839,24 @@ mod tests {
             );
             let updated = std::fs::read_to_string(&linked_cfg).unwrap();
             assert!(updated.contains("provider: lumio"), "{updated}");
-        }
 
-        if let Some(prev) = prev {
-            std::env::set_var("HERMES_HOME", prev);
-        } else {
-            std::env::remove_var("HERMES_HOME");
+            // A link into a folder that is not there is refused, and the folder is not made.
+            let missing = target_dir.path().join("unmounted");
+            std::fs::remove_file(&cfg_path).unwrap();
+            std::os::unix::fs::symlink(missing.join("config.yaml"), &cfg_path).unwrap();
+            let err = configure_provider("tok-secret-3", "model-z").unwrap_err();
+            assert!(err.to_string().contains("Failed to write config"), "{err}");
+            assert!(!missing.exists());
+        }
+        // Of the writers, only the owner-only one refuses a file with a second name.
+        #[cfg(windows)]
+        {
+            for name in ["lumio.json", ".env"] {
+                let file = dir.path().join(name);
+                std::fs::hard_link(&file, dir.path().join(format!("{name}.other"))).unwrap();
+            }
+            assert!(save_token("tok-secret-2", "alice").is_err());
+            assert!(configure_provider("tok-secret-2", "model-y").is_err());
         }
     }
 }

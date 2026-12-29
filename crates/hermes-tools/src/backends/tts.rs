@@ -1063,10 +1063,12 @@ mod tests {
             };
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("speech.mp3");
-            backend
-                .elevenlabs_tts("private", "voice", file.to_str())
+            let spoken = backend
+                .elevenlabs_tts("private", " Voice-1_a ", file.to_str())
                 .await
                 .unwrap();
+            let spoken: Value = serde_json::from_str(&spoken).unwrap();
+            assert_eq!(spoken["voice"], "Voice-1_a");
             assert!(file.exists());
         });
     }

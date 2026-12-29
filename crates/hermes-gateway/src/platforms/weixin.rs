@@ -348,18 +348,15 @@ impl WeChatAdapter {
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
         let client = delivery::client(&base)?;
-        let media = base
-            .proxied_client_builder()?
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(MAX_MEDIA_TIMEOUT)
-            .timeout(MAX_MEDIA_TIMEOUT)
-            .dns_resolver(Arc::new(crate::media::MediaDnsResolver::with_proxy(
-                &config.proxy,
-            )))
-            .build()
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to build Weixin media client: {e}"))
-            })?;
+        let resolver = crate::media::MediaDnsResolver::with_proxy(&config.proxy);
+        let media = crate::adapter::build(
+            base.proxied_client_builder()?
+                .redirect(reqwest::redirect::Policy::none())
+                .referer(false)
+                .connect_timeout(MAX_MEDIA_TIMEOUT)
+                .timeout(MAX_MEDIA_TIMEOUT)
+                .dns_resolver(Arc::new(resolver)),
+        )?;
         let inner = Arc::new(WeixinInner {
             config,
             client,
@@ -518,10 +515,7 @@ impl WeChatAdapter {
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
             GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
         })? {
-            let next_len = bytes.len().checked_add(chunk.len()).ok_or_else(|| {
-                GatewayError::ConnectionFailed("weixin media size overflow".into())
-            })?;
-            if next_len as u64 > max_bytes {
+            if bytes.len().saturating_add(chunk.len()) as u64 > max_bytes {
                 return Err(GatewayError::ConnectionFailed(format!(
                     "weixin media body exceeds cap {max_bytes}"
                 )));

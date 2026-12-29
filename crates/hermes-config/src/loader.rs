@@ -17,7 +17,7 @@ use crate::config::{
 use crate::merge::{config_as_json, deep_merge, use_current_names};
 use crate::paths;
 
-const MANAGED_SCOPE_ENV: &str = "HERMES_MANAGED_DIR";
+const MANAGED_SCOPE_ENV: &str = MANAGED_DIR_ENV;
 #[cfg(not(test))]
 const DEFAULT_MANAGED_SCOPE_DIR: &str = "/etc/hermes";
 
@@ -1552,6 +1552,14 @@ fn load_dotenv_in(home: &Path) {
                 env_file.display()
             );
         }
+        if names_ignored_managed_dir(&env_file) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Ignored {MANAGED_DIR_ENV} in {}, so the managed settings it points to do not \
+                 apply. Set it in the environment you start from instead.",
+                env_file.display()
+            );
+        }
     });
 
     // What the files give the proxy variables, applied together below.
@@ -1804,6 +1812,21 @@ fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
                 tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
             }
             !startup_only
+        })
+}
+
+/// Whether the `.env` file at `path` names a managed folder and the environment Hermes starts
+/// with names none.
+fn names_ignored_managed_dir(path: &Path) -> bool {
+    if std::env::var_os(MANAGED_DIR_ENV).is_some_and(|dir| !dir.is_empty()) {
+        return false;
+    }
+    let contents = read_env_text(path).unwrap_or_default();
+    sanitize_env_lines(&contents)
+        .lines()
+        .filter_map(dotenv_assignment)
+        .any(|(key, value)| {
+            env_name_key(key) == MANAGED_DIR_ENV && !strip_quotes(value.trim()).is_empty()
         })
 }
 

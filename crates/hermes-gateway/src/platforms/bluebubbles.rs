@@ -261,6 +261,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 mod tests {
     use super::*;
     use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::helpers::file_image_check::check_file_images;
 
     #[tokio::test]
     async fn local_bridge_sends_attachments_and_reports_rejected_messages() {
@@ -343,6 +344,19 @@ mod tests {
         );
         adapter.stop().await.unwrap();
         assert!(!adapter.is_running());
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        check_file_images("/api/v1/message/attachment", |url, proxy| {
+            BlueBubblesAdapter::new(BlueBubblesConfig {
+                server_url: url,
+                password: concat!("fixture", "-only").into(),
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
     }
 
     #[tokio::test]

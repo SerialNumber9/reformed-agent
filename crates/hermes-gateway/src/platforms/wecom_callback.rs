@@ -31,9 +31,10 @@ use crate::platforms::remote_image::*;
 use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
-const DEDUP_TTL_SECS: u64 = 300;
 const WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS: i64 = 300;
-const WECOM_CALLBACK_MAX_SEEN_ENTRIES: usize = 10_000;
+/// A callback stays fresh for up to twice the skew, so it is remembered for longer than that.
+const DEDUP_TTL_SECS: u64 = 660;
+const WECOM_CALLBACK_MAX_SEEN_ENTRIES: usize = 20_000;
 const WECOM_CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WECOM_CALLBACK_MAX_BODY_BYTES: usize = 64 * 1024;
 const WECOM_CALLBACK_HEADER_BUDGET_BYTES: usize = 8 * 1024;
@@ -114,6 +115,16 @@ fn wecom_callback_body_exceeds_limit(req: &[u8], body_start: usize) -> bool {
         return true;
     }
     req.len().saturating_sub(body_start) > WECOM_CALLBACK_MAX_BODY_BYTES
+}
+
+fn http_body_is_chunked(header_text: &str) -> bool {
+    header_text
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .any(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().eq_ignore_ascii_case("chunked")
+        })
 }
 
 pub struct WeComCallbackAdapter {
@@ -666,73 +677,70 @@ fn callback_timestamp_is_fresh(timestamp: &str, now_secs: i64) -> bool {
     let Ok(ts) = timestamp.trim().parse::<i64>() else {
         return false;
     };
-    now_secs.abs_diff(ts) <= WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS as u64
+    let skew_secs = now_secs.abs_diff(ts);
+    if skew_secs > WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS as u64 {
+        warn!(
+            skew_secs,
+            "Refusing a WeCom callback whose timestamp is more than 5 minutes from this host's clock; check that the clock is right"
+        );
+        return false;
+    }
+    true
 }
 
+/// The request as far as it came: whole, or cut off when the sender stops, at the size limit or
+/// when the time is up.
 async fn read_callback_http_request(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
-) -> Result<Option<(Vec<u8>, bool)>, Box<dyn std::error::Error + Send + Sync>> {
+    reader: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    let read = read_request_into(reader, &mut buf);
+    tokio::time::timeout(WECOM_CALLBACK_READ_TIMEOUT, read)
+        .await
+        .unwrap_or(Ok(()))?;
+    Ok(buf)
+}
+
+async fn read_request_into(
+    reader: impl tokio::io::AsyncRead + Unpin,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt;
 
-    let deadline = tokio::time::Instant::now() + WECOM_CALLBACK_READ_TIMEOUT;
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let mut header_end: Option<usize> = None;
-    let mut expected_total: Option<usize> = None;
+    let mut reader =
+        tokio::io::BufReader::new(reader).take(WECOM_CALLBACK_READ_BUFFER_BYTES as u64);
+    read_lines_until(&mut reader, buf, b"\r\n\r\n").await?;
+    let (length, chunked) = {
+        let headers = String::from_utf8_lossy(buf);
+        (
+            http_content_length(&headers),
+            http_body_is_chunked(&headers),
+        )
+    };
+    match length {
+        Some(length) if length <= WECOM_CALLBACK_MAX_BODY_BYTES => {
+            reader.take(length as u64).read_to_end(buf).await?;
+        }
+        // The chunk sizes stay in the body. `<Encrypt>` is found between them.
+        None if chunked => read_lines_until(&mut reader, buf, b"\r\n0\r\n\r\n").await?,
+        _ => {}
+    }
+    Ok(())
+}
 
-    loop {
-        if let Some(total) = expected_total {
-            if buf.len() >= total {
-                return Ok(Some((buf, false)));
-            }
-        }
-        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(e.into()),
-            Err(_) => {
-                if buf.is_empty() {
-                    return Ok(None);
-                }
-                return Ok(Some((buf, false)));
-            }
-        };
-        if read == 0 {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            return Ok(Some((buf, false)));
-        }
-        let remaining = WECOM_CALLBACK_READ_BUFFER_BYTES.saturating_sub(buf.len());
-        if remaining == 0 {
-            return Ok(Some((buf, true)));
-        }
-        let take = read.min(remaining);
-        buf.extend_from_slice(&chunk[..take]);
-        if read > remaining {
-            return Ok(Some((buf, true)));
-        }
+async fn read_lines_until(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    buf: &mut Vec<u8>,
+    end: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncBufReadExt;
 
-        if header_end.is_none() {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let end = pos + 4;
-                if end > WECOM_CALLBACK_HEADER_BUDGET_BYTES {
-                    return Ok(Some((buf, true)));
-                }
-                header_end = Some(end);
-                let headers_str = String::from_utf8_lossy(&buf[..pos]);
-                if let Some(cl) = http_content_length(&headers_str) {
-                    if cl > WECOM_CALLBACK_MAX_BODY_BYTES {
-                        return Ok(Some((buf, true)));
-                    }
-                    expected_total = Some(end + cl);
-                } else {
-                    expected_total = Some(end);
-                }
-            } else if buf.len() > WECOM_CALLBACK_HEADER_BUDGET_BYTES {
-                return Ok(Some((buf, true)));
-            }
+    while reader.read_until(b'\n', buf).await? != 0 {
+        if buf.ends_with(end) {
+            break;
         }
     }
+    Ok(())
 }
 
 async fn handle_callback_request(
@@ -744,10 +752,11 @@ async fn handle_callback_request(
     seen: Arc<RwLock<HashMap<String, Instant>>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::AsyncWriteExt;
-    let (mut reader, mut writer) = stream.into_split();
-    let Some((buf, too_large)) = read_callback_http_request(&mut reader).await? else {
+    let (reader, mut writer) = stream.into_split();
+    let buf = read_callback_http_request(reader).await?;
+    if buf.is_empty() {
         return Ok(());
-    };
+    }
     let n = buf.len();
     let req = String::from_utf8_lossy(&buf[..n]);
     let line = req.lines().next().unwrap_or("");
@@ -771,10 +780,7 @@ async fn handle_callback_request(
     let msg_signature = params.get("msg_signature").cloned().unwrap_or_default();
     let timestamp = params.get("timestamp").cloned().unwrap_or_default();
     let nonce = params.get("nonce").cloned().unwrap_or_default();
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_secs = jiff::Timestamp::now().as_second();
 
     if method == "GET" {
         if !callback_timestamp_is_fresh(&timestamp, now_secs) {
@@ -811,7 +817,7 @@ async fn handle_callback_request(
     }
 
     let body_start = http_body_start(&buf[..n]);
-    if too_large || wecom_callback_body_exceeds_limit(&buf[..n], body_start) {
+    if wecom_callback_body_exceeds_limit(&buf[..n], body_start) {
         writer
             .write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n")
             .await?;
@@ -930,6 +936,7 @@ fn log_callback_accept_error(e: &std::io::Error) {
 mod tests {
     use super::*;
     use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::helpers::file_image_check::check_file_images;
     use std::path::Path;
 
     fn app() -> WeComCallbackApp {
@@ -941,6 +948,23 @@ mod tests {
             token: "token-abc".to_string(),
             encoding_aes_key: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        check_file_images("/media/upload", |url, proxy| {
+            let mut adapter = WeComCallbackAdapter::new(WeComCallbackConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                path: "/wecom/callback".into(),
+                apps: vec![app()],
+                proxy,
+            })
+            .unwrap();
+            adapter.api_base = url;
+            adapter
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1144,6 +1168,121 @@ mod tests {
         ));
         assert!(!callback_timestamp_is_fresh("", now));
         assert!(!callback_timestamp_is_fresh("not-a-timestamp", now));
+
+        // A callback from the edge of the future must be remembered until it is stale.
+        let fresh_for = 2 * WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS.unsigned_abs();
+        let remembered_for = Duration::from_secs(DEDUP_TTL_SECS);
+        assert!(remembered_for > Duration::from_secs(fresh_for));
+    }
+
+    #[test]
+    fn only_a_chunked_transfer_encoding_header_marks_a_chunked_body() {
+        for (headers, chunked) in [
+            ("POST / HTTP/1.1\r\ntransfer-encoding: Chunked\r\n", true),
+            ("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n", false),
+            ("POST / HTTP/1.1\r\nContent-Encoding: chunked\r\n", false),
+            ("POST / HTTP/1.1\r\n", false),
+        ] {
+            assert_eq!(http_body_is_chunked(headers), chunked, "{headers:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_read_to_its_end_or_to_a_limit() {
+        use tokio::io::AsyncWriteExt;
+
+        let head = |header: &str| format!("POST /wecom/callback HTTP/1.1\r\n{header}\r\n\r\n");
+        let length = |length: usize| head(&format!("Content-Length: {length}"));
+        let body = |size: usize| "x".repeat(size);
+        let chunked = head("Transfer-Encoding: chunked");
+        let max = WECOM_CALLBACK_MAX_BODY_BYTES;
+        // What arrives, whether the sender then closes, how much is kept and whether the read
+        // waited for the time limit.
+        for (parts, closes, kept, waited) in [
+            (
+                vec![length(6000), body(3000), body(3000)],
+                false,
+                None,
+                false,
+            ),
+            (vec![length(max), body(max)], false, None, false),
+            (vec![length(max + 1)], false, None, false),
+            (vec![length(9), body(4)], true, None, false),
+            (vec![length(9), body(4)], false, None, true),
+            (
+                vec![length(2), body(5)],
+                false,
+                Some(length(2).len() + 2),
+                false,
+            ),
+            (vec![head("Host: localhost")], false, None, false),
+            (
+                vec![
+                    format!("{chunked}1770\r\n"),
+                    body(6000),
+                    "\r\n0\r\n\r\n".into(),
+                ],
+                false,
+                None,
+                false,
+            ),
+            (vec![format!("{chunked}5\r\nhello\r\n")], false, None, true),
+            (
+                vec!["POST /wecom/callback".into(), " HTTP/1.1\r\n".into()],
+                true,
+                None,
+                false,
+            ),
+            (vec!["POST /wecom/callback".into()], false, None, true),
+            (
+                vec![body(WECOM_CALLBACK_READ_BUFFER_BYTES + 1)],
+                false,
+                Some(WECOM_CALLBACK_READ_BUFFER_BYTES),
+                false,
+            ),
+        ] {
+            let sent = parts.concat();
+            let label = format!("{:?} closes: {closes}", &sent[..sent.len().min(80)]);
+            let (mut client, server) = tokio::io::duplex(2 * WECOM_CALLBACK_READ_BUFFER_BYTES);
+            let started = tokio::time::Instant::now();
+            let read = async {
+                let request = read_callback_http_request(server).await.unwrap();
+                (request, started.elapsed())
+            };
+            let send = async {
+                for part in &parts {
+                    client.write_all(part.as_bytes()).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                if closes {
+                    client.shutdown().await.unwrap();
+                }
+            };
+            let ((request, elapsed), ()) = tokio::join!(read, send);
+            let kept = kept.unwrap_or(sent.len());
+            assert!(
+                request == sent.as_bytes()[..kept],
+                "{label}: {}",
+                request.len()
+            );
+            assert_eq!(elapsed >= WECOM_CALLBACK_READ_TIMEOUT, waited, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_reported() {
+        struct Broken;
+        impl tokio::io::AsyncRead for Broken {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(std::io::Error::other("connection reset")))
+            }
+        }
+        let error = read_callback_http_request(Broken).await.unwrap_err();
+        assert_eq!(error.to_string(), "connection reset");
     }
 }
 

@@ -7,7 +7,7 @@ use super::{sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES};
 
 #[test]
 fn sensitive_constants_stay_lowercase_and_complete() {
-    assert_eq!(SENSITIVE_FILES.len(), 55);
+    assert_eq!(SENSITIVE_FILES.len(), 56);
     assert_eq!(SENSITIVE_EXTENSIONS.len(), 9);
     assert_eq!(SENSITIVE_DIRS.len(), 39);
     for ext in SENSITIVE_EXTENSIONS {
@@ -94,6 +94,28 @@ fn sensitive_extension_components_and_windows_trailing_variants_are_blocked() {
         "/h/.zsh_history",
         "/h/.config/git/config",
         "/h/.hermes/vault/store.bin",
+        "/h/.hermes/webhooks.json",
+        "/h/.hermes/.nous_oauth.json",
+        "/h/.hermes/pairing/device.bin",
+        "/h/.hermes/browser-profile/state.bin",
+        "/h/.reformed-agent/vault/store.bin",
+        "/h/.reformed-agent/pairing/device.bin",
+        "/h/.reformed-agent/browser-profile/state.bin",
+        "/h/.hermes/skills/.hub/index.bin",
+        "/h/.honcho/state.bin",
+        "/h/.hindsight/state.bin",
+        "/h/proj/release.keystore",
+        "/h/proj/secrets.yml",
+        "/h/proj/secrets.json",
+        "/h/proj/credentials.json",
+        "/h/.claude/.credentials.json",
+        "/h/_netrc",
+        "/h/.bash_profile",
+        "/h/.zshrc",
+        "/h/.zprofile",
+        "/h/.profile",
+        "/h/.bash_history",
+        "/h/keys/authorized_keys",
     ] {
         assert!(sensitive(Path::new(blocked)), "expected blocked: {blocked}");
     }

@@ -5,6 +5,7 @@
 //! Windows dangerous-command approval floor (V1-1B).
 
 mod classify;
+mod flags;
 
 use hermes_core::authority::{
     ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, DecisionReason,
@@ -15,7 +16,9 @@ use classify::{
     classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
     strip_heredoc_bodies,
 };
+use flags::is_powershell_flag;
 
+use super::pipe_shell::command_lines::{command_lines, shell_code};
 use super::CommandGuardResult;
 
 const MAX_WRAPPER_DEPTH: usize = 4;
@@ -73,12 +76,6 @@ fn parse_script_pipelines(script: &str) -> Result<Vec<Vec<Vec<String>>>, &'stati
 
     while let Some(c) = chars.next() {
         match quote {
-            Some('"') if c == '\\' && matches!(chars.peek(), Some('"' | '\\')) => {
-                if let Some(escaped) = chars.next() {
-                    cur_tok.push(escaped);
-                    in_token = true;
-                }
-            }
             Some(q) if c == q => {
                 quote = None;
                 in_token = true;
@@ -234,24 +231,16 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
                 || t == "-ec"
                 || (t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
         }) {
-            let mut next_idx = pos + 1;
-            while next_idx < slice.len() {
-                let tok = slice[next_idx].as_str();
-                if tok == "--" {
-                    next_idx += 1;
-                    break;
-                }
-                if tok.starts_with('-') && tok.len() > 1 {
-                    next_idx += 1;
-                    continue;
-                }
-                break;
-            }
-            if let Some(inner) = slice.get(next_idx) {
+            if let Some(inner) = slice.get(pos + 1) {
                 collect_command_tree(inner, depth + 1, tree);
             } else {
                 tree.uncertain = true;
             }
+        }
+        // Options may stand between `-c` and its code (`bash -c -- 'cmd'`).
+        let args: Vec<&str> = slice[1..].iter().map(String::as_str).collect();
+        if let (Some(code), _, _) = shell_code(&args) {
+            collect_command_tree(code, depth + 1, tree);
         }
     } else if exe == "cmd" {
         if let Some(pos) = slice
@@ -269,11 +258,10 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
             tree.uncertain = true;
         }
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
-        if let Some(pos) = slice.iter().position(|t| {
-            let l = t.to_ascii_lowercase();
-            let stripped = l.strip_prefix('-').or_else(|| l.strip_prefix('/'));
-            stripped.is_some_and(|flag| !flag.is_empty() && "command".starts_with(flag))
-        }) {
+        if let Some(pos) = slice
+            .iter()
+            .position(|t| is_powershell_flag(t, "commandwithargs") || is_powershell_flag(t, "cwa"))
+        {
             if pos + 1 == slice.len() {
                 tree.uncertain = true;
             } else if pos + 2 == slice.len() {
@@ -281,11 +269,7 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
             } else {
                 process_tokens(&slice[pos + 1..], depth + 1, tree);
             }
-        } else if slice.iter().skip(1).any(|t| {
-            let l = t.to_ascii_lowercase();
-            let stripped = l.strip_prefix('-').or_else(|| l.strip_prefix('/'));
-            stripped.is_some_and(|flag| !flag.is_empty() && "file".starts_with(flag))
-        }) {
+        } else if slice.iter().skip(1).any(|t| is_powershell_flag(t, "file")) {
             tree.uncertain = true;
         }
     }
@@ -310,15 +294,18 @@ fn collect_command_tree(command: &str, depth: usize, tree: &mut ParsedCommandTre
     }
 }
 
-/// Also inspects POSIX-unwrapped simple commands (handling unquoted escapes,
-/// command substitutions `$(...)`, backticks, subshells `(...)`, brace groups
-/// `{ ...; }`, and `bash -c -- ...`) without breaking Windows backslash paths.
-fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) {
-    if let Ok(read) = super::pipe_shell::command_lines::command_lines(command) {
-        for tokens in read.commands {
-            process_tokens(&tokens, 0, tree);
-        }
+/// Also inspects the simple commands a POSIX shell runs (unquoted escapes, `$(...)`,
+/// backticks, subshells, brace groups, `bash -c -- ...`), which the reading that keeps
+/// Windows backslashes misses. Returns whether the text could be read that way.
+fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) -> bool {
+    let Ok(read) = command_lines(command) else {
+        return false;
+    };
+    for args in read.commands {
+        let tokens: Vec<String> = args.into_iter().map(|arg| arg.text).collect();
+        process_tokens(&tokens, 0, tree);
     }
+    true
 }
 
 /// Detects ship-code commands across token-preserving wrappers and statements.
@@ -330,7 +317,9 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
         uncertain: false,
     };
     collect_command_tree(command, 0, &mut tree);
-    collect_posix_commands(command, &mut tree);
+    if !collect_posix_commands(command, &mut tree) {
+        tree.uncertain = true;
+    }
     if let Some(hit) = tree
         .invocations
         .iter()

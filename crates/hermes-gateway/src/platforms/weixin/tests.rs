@@ -380,67 +380,84 @@ mod weixin_image_url_tests {
     }
 
     #[tokio::test]
-    async fn read_bounded_media_response_rejects_oversized_content_length_and_streamed_body() {
+    async fn media_response_is_read_up_to_the_cap() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = tokio::spawn(async move {
-            // 1. Oversized Content-Length (cap = 64)
-            let (mut s1, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = s1.read(&mut buf).await;
-            let _ = s1
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n")
-                .await;
-            drop(s1);
-
-            // 2. Chunked streamed body exceeding cap (no Content-Length)
-            let (mut s2, _) = listener.accept().await.unwrap();
-            let _ = s2.read(&mut buf).await;
-            let chunk = "a".repeat(48);
-            let chunked = format!(
-                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
-                 {:x}\r\n{chunk}\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
-                chunk.len(),
-                chunk.len()
-            );
-            let _ = s2.write_all(chunked.as_bytes()).await;
-            let _ = s2.shutdown().await;
-
-            // 3. Valid body within cap
-            let (mut s3, _) = listener.accept().await.unwrap();
-            let _ = s3.read(&mut buf).await;
-            let _ = s3
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
-                )
-                .await;
-            let _ = s3.shutdown().await;
-        });
-
+        let declared = |size: usize| {
+            let body = "a".repeat(size);
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{body}")
+        };
+        // 2 chunks, so that the cap has to count what came before.
+        let chunked = |size: usize| {
+            let (first, second) = ("a".repeat(40), "a".repeat(size - 40));
+            format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
+                second.len()
+            )
+        };
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("http://{addr}/media");
+        for (reply, expected) in [
+            (declared(64), Ok(64)),
+            (
+                declared(65),
+                Err("weixin media Content-Length 65 exceeds cap 64"),
+            ),
+            (chunked(64), Ok(64)),
+            (chunked(65), Err("weixin media body exceeds cap 64")),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/media", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let _ = stream.write_all(reply.as_bytes()).await;
+                stream
+            });
+            let response = client.get(&url).send().await.unwrap();
+            let read = WeChatAdapter::read_bounded_media_response(response, 64).await;
+            match (read, expected) {
+                (Ok(bytes), Ok(size)) => assert_eq!(bytes, "a".repeat(size).into_bytes()),
+                (Err(GatewayError::ConnectionFailed(message)), Err(expected)) => {
+                    assert_eq!(message, expected);
+                }
+                (read, expected) => panic!("{read:?} instead of {expected:?}"),
+            }
+            drop(server.await.unwrap());
+        }
+    }
 
-        let resp1 = client.get(&url).send().await.unwrap();
-        let err1 = WeChatAdapter::read_bounded_media_response(resp1, 64)
-            .await
-            .expect_err("oversized Content-Length must fail");
-        assert!(err1.to_string().contains("Content-Length"), "{err1}");
+    #[tokio::test]
+    async fn media_client_refuses_a_name_that_resolves_to_loopback() {
+        if crate::test_child::run_isolated_in_module(
+            module_path!(),
+            "media_client_refuses_a_name_that_resolves_to_loopback",
+        ) {
+            return;
+        }
+        for key in crate::media::MEDIA_PROXY_ENV_KEYS {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "false");
 
-        let resp2 = client.get(&url).send().await.unwrap();
-        let err2 = WeChatAdapter::read_bounded_media_response(resp2, 64)
-            .await
-            .expect_err("oversized chunked body must fail");
-        assert!(err2.to_string().contains("exceeds cap"), "{err2}");
-
-        let resp3 = client.get(&url).send().await.unwrap();
-        let ok = WeChatAdapter::read_bounded_media_response(resp3, 64)
-            .await
-            .expect("small body must succeed");
-        assert_eq!(ok, b"hello");
-
-        server.await.unwrap();
+        let server = wiremock::MockServer::start().await;
+        let adapter = WeChatAdapter::new(WeixinConfig {
+            account_id: "media-client-acct".into(),
+            token: "tok".into(),
+            base_url: server.uri(),
+            cdn_base_url: server.uri(),
+            dm_policy: "open".into(),
+            group_policy: "disabled".into(),
+            allow_from: vec![],
+            group_allow_from: vec![],
+            proxy: AdapterProxyConfig::default(),
+        })
+        .expect("adapter");
+        let url = format!("http://localhost:{}/media", server.address().port());
+        let error = adapter.inner.media.get(url).send().await.unwrap_err();
+        assert!(
+            format!("{error:?}").contains("BlockedDnsError"),
+            "{error:?}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }

@@ -33,14 +33,22 @@
 //! `if [[ c ]] cmd`, `while c { cmd }`) are not modelled. Hardline patterns
 //! still match the lines that are read.
 //!
-//! Out of scope: wrappers outside `WRAPPERS` (`xargs`) and `su -c`.
+//! A here-document that a shell reads as its commands is read as code too.
+//!
+//! Out of scope: wrappers outside `WRAPPERS` (`xargs`), `su -c` and code that
+//! reaches a shell another way (`sh <<< code`, `cat <<EOF | sh`, `{ sh; } <<EOF`),
+//! which other checks ask about.
 
 mod env_split;
+mod render;
 mod wrappers;
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
-use wrappers::{first_non_reserved, fish_code, program, shell_code};
+pub(in crate::approval) use render::git_subcommand_at;
+use render::{dequoted, render};
+pub(in crate::approval) use wrappers::shell_code;
+use wrappers::{first_non_reserved, fish_code, program};
 
 const TOO_DEEP: &str = "shell code nested too deep to check";
 const UNREADABLE: &str = "shell code too nested or ambiguous to check";
@@ -49,109 +57,20 @@ const EXPANDED: &str = "a glob or brace may expand into another command";
 const COMPUTED: &str = "an expansion may name another command";
 const ZSH: &str = "zsh code may run commands in forms too unclear to check";
 
-/// How positional arguments of a simple command should be rendered.
-#[derive(Clone, Copy)]
-enum ArgRender {
-    /// Only command names and `-` options lose their quotes (default, keeps data quoted).
-    OptionsOnly,
-    /// Additionally dequote the plain non-computed word at this exact index (e.g., `git` subcommand).
-    WordAt(usize),
-    /// Additionally dequote plain non-computed positional words for guarded destructive commands.
-    PlainArgs,
+/// Directories in `/dev/` that hold no disk.
+const DISKLESS_DEV: &[&str] = &["shm/", "tcp/", "udp/", "fd/", "pts/"];
+
+/// Whether `raw` starts with an expansion, whose text its value lacks.
+fn starts_with_expansion(raw: &str) -> bool {
+    let raw = raw.trim_start_matches(['"', '\'']);
+    raw.starts_with('`') || (raw.starts_with('$') && !raw[1..].starts_with(['"', '\'']))
 }
 
-fn dequote_arg_mode(words: &[&Word], start: Option<usize>) -> ArgRender {
-    let Some(at) = start else {
-        return ArgRender::OptionsOnly;
-    };
-    let word = words[at];
-    if word.computed || word.value.is_empty() {
-        return ArgRender::OptionsOnly;
-    }
-    let base = word
-        .value
-        .rsplit_once('/')
-        .map_or(word.value.as_str(), |(_, name)| name)
-        .to_ascii_lowercase();
-    let stem = base
-        .strip_suffix(".exe")
-        .or_else(|| base.strip_suffix(".com"))
-        .unwrap_or(base.as_str());
-    if stem == "git" {
-        let mut i = at + 1;
-        while i < words.len() {
-            let tok = words[i].value.as_str();
-            if matches!(
-                tok,
-                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
-            ) {
-                i += 2;
-                continue;
-            }
-            if tok.starts_with('-') {
-                i += 1;
-                continue;
-            }
-            return ArgRender::WordAt(i);
-        }
-        return ArgRender::OptionsOnly;
-    }
-    if matches!(
-        stem,
-        "rm" | "dd"
-            | "systemctl"
-            | "init"
-            | "telinit"
-            | "shutdown"
-            | "reboot"
-            | "halt"
-            | "poweroff"
-            | "chmod"
-            | "docker"
-            | "apt"
-            | "apt-get"
-            | "yum"
-            | "dnf"
-            | "pacman"
-            | "brew"
-            | "cp"
-            | "mv"
-            | "install"
-            | "sed"
-            | "tee"
-            | "kill"
-            | "killall"
-            | "crontab"
-            | "iptables"
-            | "ifconfig"
-            | "shred"
-            | "wipefs"
-            | "format"
-    ) || stem.starts_with("mkfs")
-    {
-        return ArgRender::PlainArgs;
-    }
-    ArgRender::OptionsOnly
-}
-
-/// The word as the shell passes it when it is a command, option word, or guarded
-/// command's positional argument of plain characters, a command without its
-/// directory; else as written.
-fn render<'a>(text: &'a str, word: &'a Word, command: bool, dequote_arg: bool) -> &'a str {
-    let plain = !word.computed
-        && !word.value.is_empty()
-        && word
-            .value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_./:@%+=,-".contains(c));
-    match (plain, command) {
-        (true, true) => word
-            .value
-            .rsplit_once('/')
-            .map_or(word.value.as_str(), |(_, name)| name),
-        (true, false) if word.value.starts_with('-') || dequote_arg => &word.value,
-        _ => &text[word.start..word.end],
-    }
+/// Whether `target`, which holds an expansion or a glob, may name a disk.
+fn may_name_disk(target: &str) -> bool {
+    target
+        .strip_prefix("/dev/")
+        .is_some_and(|name| !DISKLESS_DEV.iter().any(|dir| name.starts_with(dir)))
 }
 
 /// One simple command being read in a frame.
@@ -261,12 +180,46 @@ fn starts_keyword(words: &[&Word], keyword: &str) -> bool {
     first_non_reserved(words).is_some_and(|word| !word.quoted && word.value == keyword)
 }
 
+/// One word of a simple command.
+#[derive(Debug)]
+pub(in crate::approval) struct Arg {
+    /// The word without its quotes, or as written when it is `computed`.
+    pub text: String,
+    /// Holds an expansion.
+    pub computed: bool,
+    /// Starts with an unquoted `~`.
+    pub tilde: bool,
+    /// Holds an unquoted glob or brace.
+    pub glob: bool,
+}
+
+impl Arg {
+    fn new(text: &str, word: &Word) -> Self {
+        let raw = &text[word.start..word.end];
+        let text = if word.computed {
+            raw
+        } else {
+            word.value.as_str()
+        };
+        Self {
+            text: text.to_string(),
+            computed: word.computed,
+            tilde: raw.starts_with('~'),
+            glob: word.pattern,
+        }
+    }
+}
+
 /// What `command_lines` read: each simple command, one line each, and the
 /// reason a person must decide when the lines may not show every command.
 #[derive(Debug, Default)]
 pub(in crate::approval) struct Lines {
     pub lines: Vec<String>,
-    pub commands: Vec<Vec<String>>,
+    /// Which `lines` are output targets that start with an expansion
+    /// (`>"$dir/etc/x"`, read as `>/etc/x`), so their paths are not complete.
+    pub partial: Vec<usize>,
+    /// The words of each simple command, from its program on.
+    pub commands: Vec<Vec<Arg>>,
     pub ask: Option<&'static str>,
 }
 
@@ -328,8 +281,8 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
             Token::Opaque => {}
         }
     }
-    let heredocs = std::mem::take(&mut current.heredoc_ops);
-    reader.add_command(&current.words, &heredocs, false)
+    // A here-document's body follows a newline, so none is open here.
+    reader.add_command(&current.words, &[], false)
 }
 
 fn in_backtick(current: &Simple<'_>, outer: &[Simple<'_>]) -> bool {
@@ -365,10 +318,15 @@ impl Reader<'_> {
     fn handle_word<'t>(&mut self, word: &'t Word, current: &mut Simple<'t>) {
         match current.redirect.take() {
             Some(true) => {
-                if word.value.starts_with("/dev/") && (word.computed || word.pattern) {
+                let raw = &self.text[word.start..word.end];
+                let partial = word.computed && starts_with_expansion(raw);
+                if !partial && (word.computed || word.pattern) && may_name_disk(&word.value) {
                     self.out.ask.get_or_insert(COMPUTED);
                 }
                 if word.value.contains(['/', '.']) {
+                    if partial {
+                        self.out.partial.push(self.out.lines.len());
+                    }
                     self.out.lines.push(format!(">{}", word.value));
                 }
             }
@@ -470,7 +428,7 @@ impl Reader<'_> {
         }
         self.add_command(
             &inner.words,
-            &inner.heredoc_ops,
+            &[],
             inner.array || inner.arith || inner.case_pattern,
         )
     }
@@ -499,39 +457,19 @@ impl Reader<'_> {
         if words[first..end].iter().any(|word| word.computed) {
             self.out.ask.get_or_insert(COMPUTED);
         }
-        let arg_mode = dequote_arg_mode(words, result.start);
+        let dequoted = dequoted(words, result.start);
         let line = |from: usize| {
             words[from..]
                 .iter()
                 .zip(from..)
                 .map(|(word, at)| {
-                    let is_cmd = commands.contains(&at);
-                    let dequote_arg = match arg_mode {
-                        ArgRender::OptionsOnly => false,
-                        ArgRender::WordAt(target) => at == target,
-                        ArgRender::PlainArgs => result.start.is_some_and(|start| at > start),
-                    };
-                    render(self.text, word, is_cmd, dequote_arg)
+                    let command = commands.contains(&at);
+                    render(self.text, word, command, dequoted.contains(&at))
                 })
                 .collect::<Vec<_>>()
                 .join(" ")
         };
         self.out.lines.push(line(0));
-        if let Some(at) = result.start {
-            let cmd_tokens: Vec<String> = words[at..]
-                .iter()
-                .map(|word| {
-                    if word.computed {
-                        self.text[word.start..word.end].to_string()
-                    } else {
-                        word.value.clone()
-                    }
-                })
-                .collect();
-            if !cmd_tokens.is_empty() {
-                self.out.commands.push(cmd_tokens);
-            }
-        }
         for code in &result.carrier {
             self.read_carrier(code, false)?;
         }
@@ -541,6 +479,8 @@ impl Reader<'_> {
         if at > 0 {
             self.out.lines.push(line(at));
         }
+        let args = words[at..].iter().map(|word| Arg::new(self.text, word));
+        self.out.commands.push(args.collect());
         let word = words[at];
         let name = CommandName::new(&self.text[word.start..word.end], &word.value);
         if name.is(&["eval"]) {
@@ -584,7 +524,8 @@ impl Reader<'_> {
         let (codes, check_end, reads_stdin) = if is_fish {
             fish_code(args)
         } else {
-            let (code, check_end, reads_stdin) = shell_code(args);
+            let values: Vec<&str> = args.iter().map(|word| word.value.as_str()).collect();
+            let (code, check_end, reads_stdin) = shell_code(&values);
             (code.into_iter().collect(), check_end, reads_stdin)
         };
         if reads_stdin {

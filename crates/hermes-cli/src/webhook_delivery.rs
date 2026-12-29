@@ -233,11 +233,8 @@ mod tests {
         assert!(save_webhook_store(Path::new("/"), &WebhookStore::default()).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_webhook_store_writes_owner_only_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webhooks.json");
         let store = WebhookStore {
@@ -248,8 +245,18 @@ mod tests {
             }],
         };
         save_webhook_store(&path, &store).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "webhooks.json must be 0600, got {mode:o}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "webhooks.json must be 0600, got {mode:o}");
+        }
+        // Of the writers, only the owner-only one refuses a file with a second name.
+        #[cfg(windows)]
+        {
+            std::fs::hard_link(&path, dir.path().join("other")).unwrap();
+            assert!(save_webhook_store(&path, &store).is_err());
+        }
     }
 
     #[tokio::test]

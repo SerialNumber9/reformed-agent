@@ -304,9 +304,9 @@ fn screen_lists(flag: &str, valued: &str) -> bool {
 /// shell options or the first operand (script or `-c` code), and whether the
 /// shell reads commands from standard input (no `-c`, and either `-s` or no
 /// positional script operand).
-pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize, bool) {
+pub(in crate::approval) fn shell_code<'w>(args: &[&'w str]) -> (Option<&'w str>, usize, bool) {
     let (mut at, mut code, mut stdin) = (0, false, false);
-    while let Some(value) = args.get(at).map(|word| word.value.as_str()) {
+    while let Some(value) = args.get(at).copied() {
         let Some(letters) = value.strip_prefix(['-', '+']) else {
             break;
         };
@@ -329,11 +329,7 @@ pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize, bool
     } else {
         at.min(args.len())
     };
-    let script = args
-        .get(at)
-        .copied()
-        .filter(|_| code)
-        .map(|word| word.value.as_str());
+    let script = args.get(at).copied().filter(|_| code);
     let reads_stdin = !code && (stdin || at >= args.len());
     (script, check_end, reads_stdin)
 }
@@ -349,44 +345,37 @@ const FISH_VALUED_LONG: &[&str] = &[
 const FISH_CODE_LONG: &[&str] = &["command", "init-command"];
 
 /// fish's code, how many leading words of `args` are options or the script
-/// operand, and whether fish reads commands from standard input (no `-c` /
-/// `--command` and no script file operand).
+/// operand, and whether fish reads commands from standard input. The code is
+/// the value of each short bundle holding `c` or `C` (the rest of the word,
+/// else the next word) and of each `--command` or `--init-command`,
+/// abbreviated as getopt allows (after `=`, else the next word). Init code
+/// (`-C`) runs before the script or standard input, `-c` in place of them.
 pub(super) fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize, bool) {
     let mut codes = Vec::new();
     let mut has_command = false;
-    let mut has_script = false;
     let mut at = 0;
     while let Some(word) = args.get(at) {
         if word.value == "--" {
-            let has_operand = at + 1 < args.len();
-            if codes.is_empty() && has_operand {
-                has_script = true;
-            }
-            let extra = if codes.is_empty() { 2 } else { 1 };
-            at = (at + extra).min(args.len());
+            at += 1;
             break;
         }
         let next = args.get(at + 1).copied().map(|next| next.value.as_str());
-        if let Some(long) = word.value.strip_prefix("--") {
-            let (step, is_cmd) = fish_long_opt(long, next, &mut codes);
-            has_command |= is_cmd;
-            at += step;
+        let (step, is_command) = if let Some(long) = word.value.strip_prefix("--") {
+            fish_long_opt(long, next, &mut codes)
         } else if let Some(letters) = word.value.strip_prefix('-') {
-            let (step, is_cmd) = fish_short_opt(letters, next, &mut codes);
-            has_command |= is_cmd;
-            at += step;
+            fish_short_opt(letters, next, &mut codes)
         } else {
-            if !has_command {
-                has_script = true;
-            }
-            at += usize::from(codes.is_empty());
             break;
-        }
+        };
+        has_command |= is_command;
+        at += step;
     }
-    let reads_stdin = !has_command && !has_script;
-    (codes, at.min(args.len()), reads_stdin)
+    let reads_stdin = !has_command && at >= args.len();
+    let check_end = at + usize::from(codes.is_empty());
+    (codes, check_end.min(args.len()), reads_stdin)
 }
 
+/// How many words the option takes up, and whether it is `--command`.
 fn fish_long_opt<'w>(
     long: &'w str,
     next: Option<&'w str>,
@@ -396,18 +385,17 @@ fn fish_long_opt<'w>(
         .split_once('=')
         .map_or((long, None), |(name, code)| (name, Some(code)));
     if long_prefix(FISH_CODE_LONG, name) {
-        let is_cmd = !name.is_empty() && "command".starts_with(name);
         if let Some(code) = attached.or(next) {
             codes.push(code);
         }
-        return (1 + usize::from(attached.is_none()), is_cmd);
+        let step = 1 + usize::from(attached.is_none());
+        return (step, "command".starts_with(name));
     }
-    (
-        1 + usize::from(attached.is_none() && long_prefix(FISH_VALUED_LONG, name)),
-        false,
-    )
+    let valued = attached.is_none() && long_prefix(FISH_VALUED_LONG, name);
+    (1 + usize::from(valued), false)
 }
 
+/// As [`fish_long_opt`], for a bundle of short options.
 fn fish_short_opt<'w>(
     letters: &'w str,
     next: Option<&'w str>,

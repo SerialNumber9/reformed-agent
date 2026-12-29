@@ -107,6 +107,45 @@ async fn guard_decides_before_ultra_feature_edits_land() {
     assert!(err.contains("guard says no"), "{err}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
 
+    // ultra-feature-8 (file_write), ultra-feature-5 and ultra-feature-12
+    let tx_raw = find("ultra-feature-8")
+        .execute(json!({
+            "action": "create",
+            "kind": "file_write",
+            "payload": {"path": path, "content": "planted"},
+        }))
+        .await
+        .unwrap();
+    let write_id = serde_json::from_str::<serde_json::Value>(&tx_raw).unwrap()["id"].clone();
+    let merge = work.path().join("merge.txt");
+    let conflict = "<<<<<<< a\nleft\n=======\nright\n>>>>>>> b\n";
+    std::fs::write(&merge, conflict).unwrap();
+    find("ultra-feature-12")
+        .execute(json!({"action": "create", "id": "worker"}))
+        .await
+        .unwrap();
+    for (tool, params) in [
+        (
+            "ultra-feature-8",
+            json!({"action": "accept", "id": write_id}),
+        ),
+        (
+            "ultra-feature-5",
+            json!({"action": "resolve", "path": merge, "index": 0, "choice": "ours"}),
+        ),
+        (
+            "ultra-feature-12",
+            json!({"action": "write", "id": "worker", "path": "out/a.md", "content": "x"}),
+        ),
+    ] {
+        let err = find(tool).execute(params).await.unwrap_err().to_string();
+        assert!(err.contains("guard says no"), "{tool}: {err}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+    assert_eq!(std::fs::read_to_string(&merge).unwrap(), conflict);
+    let worker = home.path().join("ultra/ultra_features/agents/worker");
+    assert!(worker.is_dir() && !worker.join("out").exists());
+
     // Once the guard permits writes, hash_edit succeeds.
     std::fs::write(&answer, "").unwrap();
     find("ultra-feature-2")

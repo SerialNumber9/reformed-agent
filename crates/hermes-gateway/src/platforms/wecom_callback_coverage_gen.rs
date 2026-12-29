@@ -10,12 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fresh_ts() -> &'static str {
     static TS_VAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TS_VAL.get_or_init(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_else(|_| "1700000000".to_string())
-    })
+    TS_VAL.get_or_init(|| jiff::Timestamp::now().as_second().to_string())
 }
 
 struct ProcessTimestamp;
@@ -473,6 +468,54 @@ async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
     client.read_to_string(&mut reply).await.unwrap();
     h.await.unwrap();
     assert!(reply.contains("200 OK"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_signed_request_with_a_stale_timestamp_is_refused() {
+    let app = make_app("a", "ww_test", 1);
+    let xml = "<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>m-1</MsgId></xml>";
+    let enc = encrypt_xml(1, xml, &app.corp_id);
+    let now = jiff::Timestamp::now().as_second();
+    let (inbound, mut rx, seen) = new_state();
+    for method in ["GET", "POST"] {
+        for (skew, status) in [(0, "200"), (-400, "403"), (400, "403")] {
+            let ts = (now + skew).to_string();
+            let sig = WeComCallbackAdapter::sha1_signature(&app.token, &ts, nonce(), &enc);
+            let body = format!("<xml><Encrypt>{enc}</Encrypt></xml>");
+            let request = format!(
+                "{method} {PATH}?msg_signature={sig}&timestamp={ts}&nonce={NONCE}&echostr={} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+                urlencoding::encode(&enc),
+                body.len()
+            );
+            let apps = std::slice::from_ref(&app);
+            let r = exchange(apps, request.as_bytes(), inbound.clone(), seen.clone()).await;
+            assert_eq!(r.split(' ').nth(1), Some(status), "{method} {skew}: {r}");
+        }
+    }
+    assert_eq!(rx.try_recv().expect("the fresh message").text, "hi");
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn new_messages_are_put_off_while_too_many_are_remembered() {
+    let app = make_app("a", "ww_test", 1);
+    let (inbound, mut rx, seen) = new_state();
+    for idx in 1..WECOM_CALLBACK_MAX_SEEN_ENTRIES {
+        seen.write()
+            .await
+            .insert(format!("earlier-{idx}"), Instant::now());
+    }
+    for (id, status) in [("m-1", "200"), ("m-2", "503"), ("m-1", "200")] {
+        let xml = format!("<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>{id}</MsgId></xml>");
+        let request = post_request(&app, 1, &xml);
+        let apps = std::slice::from_ref(&app);
+        let r = exchange(apps, &request, inbound.clone(), seen.clone()).await;
+        assert_eq!(r.split(' ').nth(1), Some(status), "{id}: {r}");
+    }
+    let message = rx.try_recv().expect("the message that fitted");
+    assert_eq!(message.message_id.as_deref(), Some("m-1"));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(seen.read().await.len(), WECOM_CALLBACK_MAX_SEEN_ENTRIES);
 }
 
 #[path = "wecom_callback_part2_coverage_gen.rs"]

@@ -10,8 +10,13 @@ use crate::backends::memory_scope::{
 const MAX_EDIT_FILE_BYTES: usize = 16 << 20;
 const MAX_TRANSACTION_BYTES: usize = 2 << 20;
 
+/// Held from reading a transaction's status until the final one is saved, so that no
+/// transaction is settled twice. It covers all of them, as a transaction may name any file,
+/// another transaction's included, and a lock per file could then wait on itself.
+static TRANSACTION_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn read_edit_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
-    guard_host_read_path(path)?;
+    HostReadGuard::new().check(path)?;
     read_regular_string_nofollow_bounded(path, MAX_EDIT_FILE_BYTES)
         .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))?
         .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
@@ -53,12 +58,11 @@ async fn run_file_edit_checked(
             .await
             .map_err(ToolError::ExecutionFailed)?;
     }
-    tokio::task::spawn_blocking(move || {
+    run_blocking(move || {
         let _turn = turn;
         edit(&path)
     })
     .await
-    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
 }
 
 #[cfg(test)]
@@ -244,16 +248,19 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
         params.get("path").and_then(Value::as_str).unwrap_or("."),
     ));
     match action {
-        "list" => Ok(json!({"conflicts": find_conflicts(&path)?}).to_string()),
+        "list" => {
+            let conflicts = run_blocking(move || find_conflicts(&path)).await?;
+            Ok(json!({"conflicts":conflicts}).to_string())
+        }
         "read" => {
             let idx = params.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let conflicts = find_conflicts(&path)?;
+            let conflicts = run_blocking(move || find_conflicts(&path)).await?;
             conflicts
                 .get(idx)
                 .map(|c| json!(c).to_string())
                 .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))
         }
-        "resolve" => resolve_conflict_hunk(&path, &params).await,
+        "resolve" => resolve_conflict_hunk(path, &params).await,
         other => Err(ToolError::InvalidParams(format!(
             "unknown conflict action: {other}"
         ))),
@@ -261,7 +268,8 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
 }
 
 pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
-    guard_host_read_path(path)?;
+    let guard = HostReadGuard::new();
+    guard.check_root(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
     } else {
@@ -269,7 +277,7 @@ pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError
     };
     let mut out = Vec::new();
     for file in files {
-        if guard_host_read_path(&file).is_err() {
+        if guard.check(&file).is_err() {
             continue;
         }
         let Ok(Some(content)) = read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES)
@@ -335,8 +343,8 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
     out
 }
 
-async fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolError> {
-    let conflicts = find_conflicts(path)?;
+async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, ToolError> {
+    let conflicts = run_blocking(move || find_conflicts(&path)).await?;
     let idx = params
         .get("index")
         .and_then(Value::as_u64)
@@ -432,7 +440,8 @@ pub(super) async fn transaction_preview(
                 updated_at: now,
                 payload: params.get("payload").cloned().unwrap_or_else(|| json!({})),
             };
-            commit_transaction(state, &txn).await?;
+            let save = save_transaction(state, &txn)?;
+            save()?;
             Ok(json!(txn).to_string())
         }
         "list" => {
@@ -457,7 +466,9 @@ pub(super) async fn transaction_preview(
         }
         "read" => Ok(json!(read_transaction(state, required_str(&params, "id")?)?).to_string()),
         "accept" | "reject" => {
-            let mut txn = read_transaction(state, required_str(&params, "id")?)?;
+            let id = required_str(&params, "id")?;
+            let turn = TRANSACTION_TURN.lock().await;
+            let mut txn = read_transaction(state, id)?;
             if txn.status != "pending" {
                 return Err(ToolError::ExecutionFailed(format!(
                     "cannot {action} transaction {}: status is '{}' (expected 'pending')",
@@ -470,7 +481,17 @@ pub(super) async fn transaction_preview(
                 txn.status = "rejected".into();
             }
             txn.updated_at = hermes_core::time::now_rfc3339();
-            commit_transaction(state, &txn).await?;
+            // Older previews may already be too large, which this refuses before any change.
+            let save = save_transaction(state, &txn)?;
+            let save = move || {
+                let _turn = turn;
+                save()
+            };
+            if txn.status == "accepted" {
+                apply_transaction(&txn, save).await?;
+            } else {
+                save()?;
+            }
             Ok(json!(txn).to_string())
         }
         other => Err(ToolError::InvalidParams(format!(
@@ -485,10 +506,11 @@ fn transaction_path(state: &UltraFeatureState, id: &str) -> PathBuf {
         .join(format!("{}.json", safe_id(id)))
 }
 
-async fn commit_transaction(
+/// Checks that `txn` can be stored and returns the step that stores it.
+fn save_transaction(
     state: &UltraFeatureState,
     txn: &PreviewTransaction,
-) -> Result<(), ToolError> {
+) -> Result<impl FnOnce() -> Result<(), ToolError> + Send + 'static, ToolError> {
     let path = transaction_path(state, &txn.id);
     if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
         return Err(ToolError::ExecutionFailed(format!(
@@ -510,12 +532,10 @@ async fn commit_transaction(
             "Transaction exceeds 2 MiB".into(),
         ));
     }
-    // Older previews may already be too large. Check before changing their target.
-    if txn.status == "accepted" {
-        apply_transaction(txn).await?;
-    }
-    hermes_config::atomic_write_owner_only(&path, &bytes)
-        .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
+    Ok(move || {
+        hermes_config::atomic_write_owner_only(&path, &bytes)
+            .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
+    })
 }
 
 fn read_transaction(state: &UltraFeatureState, id: &str) -> Result<PreviewTransaction, ToolError> {
@@ -529,7 +549,12 @@ fn read_transaction_path(path: &Path) -> Result<PreviewTransaction, ToolError> {
     serde_json::from_slice(&bytes).map_err(to_tool_err)
 }
 
-async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
+/// Makes the edit `txn` describes, then runs `save` in the same blocking step, so that a
+/// cancelled caller leaves both done or neither.
+async fn apply_transaction(
+    txn: &PreviewTransaction,
+    save: impl FnOnce() -> Result<(), ToolError> + Send + 'static,
+) -> Result<(), ToolError> {
     match txn.kind.as_str() {
         "file_write" => {
             let path = clean_path(PathBuf::from(
@@ -551,6 +576,7 @@ async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
             run_file_edit_checked(path, true, move |path| {
                 CredentialGuard::new().check_write_access(path, &content)?;
                 write_no_follow(path, content.as_bytes(), "transaction file_write")?;
+                save()?;
                 Ok(String::new())
             })
             .await?;
@@ -584,6 +610,7 @@ async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 let edit = replace_anchor(&content, &old, &new, false)?;
                 CredentialGuard::new().check_write_access(path, &edit.content)?;
                 write_no_follow(path, edit.content.as_bytes(), "transaction content_replace")?;
+                save()?;
                 Ok(String::new())
             })
             .await?;

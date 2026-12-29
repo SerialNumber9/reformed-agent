@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 
 /// Credential file names, matched case-insensitively wherever they sit (upstream's managed-file
 /// list and home credential files, plus this gateway's own secret stores).
-pub(crate) const SENSITIVE_FILES: [&str; 55] = [
+pub(crate) const SENSITIVE_FILES: [&str; 56] = [
     "auth.json",
     "auth.lock",
     "credentials",
@@ -29,6 +29,7 @@ pub(crate) const SENSITIVE_FILES: [&str; 55] = [
     "secrets.yml",
     "secrets.json",
     "webhook_subscriptions.json",
+    "webhooks.json",
     ".op.env",
     "vault.key",
     "vault.json.enc",

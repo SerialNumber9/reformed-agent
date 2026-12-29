@@ -11,8 +11,7 @@ use std::collections::BTreeMap;
 use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
 use crate::credential_guard::CredentialGuard;
 use crate::tools::file::{
-    check_read_path_access_with, file_edit_lock, is_blocked_device_path, PatchBackend,
-    SearchBackend,
+    check_search_root, file_edit_lock, is_protected_dir, PatchBackend, SearchBackend,
 };
 use hermes_core::ToolError;
 use line_endings::{to_lf, with_line_endings_of, LfView};
@@ -487,18 +486,12 @@ impl SearchBackend for LocalSearchBackend {
 
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        let checked = check_read_path_access_with(path, true, cfg!(windows), &guard, &safety)?;
-        let path = std::path::PathBuf::from(checked);
-        if !path.exists() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Path '{}' does not exist",
-                path.display()
-            )));
-        }
+        let (path, real) = Self::search_root(path, &guard, &safety)?;
 
         Self::search_dir_content(
             &re,
             &path,
+            &real,
             file_glob,
             context,
             fetch_limit,
@@ -508,38 +501,37 @@ impl SearchBackend for LocalSearchBackend {
         )
         .await;
 
-        match output_mode {
+        let (links, large_files) = (found.skipped_links, found.skipped_large_files);
+        let result = match output_mode {
             "files_only" => {
                 let total = found.files.len();
                 let page: Vec<String> = found.files.into_iter().skip(offset).take(max).collect();
-                Ok(json!({
+                json!({
                     "files": page,
                     "total": total,
                     "pattern": pattern,
                 })
-                .to_string())
             }
             "count" => {
                 let total_count: usize = found.counts.values().sum();
-                Ok(json!({
+                json!({
                     "counts": found.counts,
                     "total": total_count,
                     "pattern": pattern,
                 })
-                .to_string())
             }
             _ => {
                 let total = found.matches.len();
                 let page: Vec<Value> = found.matches.into_iter().skip(offset).take(max).collect();
-                Ok(json!({
+                json!({
                     "matches": page,
                     "total": total,
                     "pattern": pattern,
                     "truncated": total > offset.saturating_add(max),
                 })
-                .to_string())
             }
-        }
+        };
+        Ok(with_skipped(result, links, large_files))
     }
 
     async fn search_files(
@@ -549,36 +541,30 @@ impl SearchBackend for LocalSearchBackend {
         max_results: Option<usize>,
         offset: Option<usize>,
     ) -> Result<String, ToolError> {
-        let mut results: Vec<Value> = Vec::new();
+        let mut found = NameMatches::default();
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        let checked = check_read_path_access_with(path, true, cfg!(windows), &guard, &safety)?;
-        let base = std::path::PathBuf::from(checked);
-
-        if !base.exists() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Path '{}' does not exist",
-                base.display()
-            )));
-        }
+        let (base, real) = Self::search_root(path, &guard, &safety)?;
 
         if let Ok(glob) = Self::compile_glob(pattern) {
-            Self::search_dir_names_depth_guarded(&glob, &base, &guard, &safety, &mut results, 0)
-                .await;
+            Self::search_dir_names_depth_guarded(
+                &glob, &base, &real, &guard, &safety, &mut found, 0,
+            )
+            .await;
         }
 
         let max = max_results.unwrap_or(50);
         let offset = offset.unwrap_or(0);
-        let total = results.len();
-        let page: Vec<Value> = results.into_iter().skip(offset).take(max).collect();
+        let total = found.files.len();
+        let page: Vec<Value> = found.files.into_iter().skip(offset).take(max).collect();
 
-        Ok(json!({
+        let result = json!({
             "files": page,
             "total": total,
             "pattern": pattern,
             "truncated": total > offset.saturating_add(max),
-        })
-        .to_string())
+        });
+        Ok(with_skipped(result, found.skipped_links, 0))
     }
 }
 
@@ -592,6 +578,29 @@ struct ContentMatches {
     files: Vec<String>,
     count_all: bool,
     counts: BTreeMap<String, usize>,
+    skipped_links: usize,
+    skipped_large_files: usize,
+}
+
+/// What a name search collects as it walks the tree.
+#[derive(Default)]
+struct NameMatches {
+    files: Vec<Value>,
+    skipped_links: usize,
+}
+
+/// `result` with the entries a search did not read, so that no match is not taken for a full
+/// search.
+fn with_skipped(mut result: Value, links: usize, large_files: usize) -> String {
+    for (key, count) in [
+        ("skipped_links", links),
+        ("skipped_large_files", large_files),
+    ] {
+        if count > 0 {
+            result[key] = json!(count);
+        }
+    }
+    result.to_string()
 }
 
 impl ContentMatches {
@@ -642,6 +651,13 @@ impl ContentMatches {
     }
 }
 
+/// Whether `entry` is a folder, or None for a link, which a search does not follow. An entry
+/// whose type cannot be read counts as a link.
+async fn unlinked_is_dir(entry: &tokio::fs::DirEntry) -> Option<bool> {
+    let file_type = entry.file_type().await.ok()?;
+    (!file_type.is_symlink()).then(|| file_type.is_dir())
+}
+
 struct ContentSearchCtx<'a> {
     re: &'a Regex,
     file_glob: Option<&'a Regex>,
@@ -652,21 +668,39 @@ struct ContentSearchCtx<'a> {
 }
 
 impl LocalSearchBackend {
+    /// The checked root as spelled, for results, and as the file system resolves it. The
+    /// credential rules compare resolved paths, so entries are judged below the second.
+    fn search_root(
+        path: &str,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
+    ) -> Result<(std::path::PathBuf, std::path::PathBuf), ToolError> {
+        let root = check_search_root(std::path::Path::new(path), guard, safety)?;
+        let real = std::fs::canonicalize(&root).map_err(|_| {
+            ToolError::ExecutionFailed(format!("Path '{}' does not exist", root.display()))
+        })?;
+        Ok((root, real))
+    }
+
     fn search_entry_allowed(
         path: &std::path::Path,
         is_dir: bool,
         guard: &CredentialGuard,
         safety: &hermes_config::file_safety::ReadSafetyGuard,
     ) -> bool {
-        !is_blocked_device_path(path)
-            && !guard.is_protected_file(path)
-            && !safety.is_resolved_entry_blocked(path, is_dir)
+        let protected = if is_dir {
+            is_protected_dir(path, guard)
+        } else {
+            guard.is_protected_file(path)
+        };
+        !protected && !safety.is_resolved_entry_blocked(path, is_dir)
     }
 
     #[allow(clippy::too_many_arguments)]
     async fn search_dir_content(
         re: &Regex,
         dir: &std::path::Path,
+        real: &std::path::Path,
         file_glob: Option<&str>,
         context: usize,
         fetch_limit: usize,
@@ -683,7 +717,7 @@ impl LocalSearchBackend {
                 guard,
                 safety,
             };
-            Self::search_dir_content_depth_guarded(&ctx, dir, found, 0).await;
+            Self::search_dir_content_depth_guarded(&ctx, dir, real, found, 0).await;
         }
     }
 
@@ -707,12 +741,14 @@ impl LocalSearchBackend {
             guard: &guard,
             safety: &safety,
         };
-        Self::search_dir_content_depth_guarded(&ctx, dir, found, depth).await;
+        let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+        Self::search_dir_content_depth_guarded(&ctx, dir, &real, found, depth).await;
     }
 
     async fn search_dir_content_depth_guarded(
         ctx: &ContentSearchCtx<'_>,
         dir: &std::path::Path,
+        real: &std::path::Path,
         found: &mut ContentMatches,
         depth: u32,
     ) {
@@ -731,13 +767,6 @@ impl LocalSearchBackend {
                 break;
             }
 
-            let Ok(file_type) = entry.file_type().await else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
@@ -749,8 +778,12 @@ impl LocalSearchBackend {
                 continue;
             }
 
-            let is_dir = file_type.is_dir();
-            if !Self::search_entry_allowed(&path, is_dir, ctx.guard, ctx.safety) {
+            let Some(is_dir) = unlinked_is_dir(&entry).await else {
+                found.skipped_links += 1;
+                continue;
+            };
+            let real = real.join(entry.file_name());
+            if !Self::search_entry_allowed(&real, is_dir, ctx.guard, ctx.safety) {
                 continue;
             }
 
@@ -758,18 +791,24 @@ impl LocalSearchBackend {
                 Box::pin(Self::search_dir_content_depth_guarded(
                     ctx,
                     &path,
+                    &real,
                     found,
                     depth + 1,
                 ))
                 .await;
-            } else if file_type.is_file() {
+            } else {
                 if let Some(glob) = ctx.file_glob {
                     if !glob.is_match(name) {
                         continue;
                     }
                 }
+                let size = entry.metadata().await.map_or(0, |meta| meta.len());
+                if size > MAX_SEARCH_FILE_BYTES as u64 {
+                    found.skipped_large_files += 1;
+                    continue;
+                }
 
-                // Read regular non-symlink files within the size cap off the async worker.
+                // The reader refuses anything but a regular file. Read off the async worker.
                 let read_path = path.clone();
                 if let Ok(Ok(Some(content))) = tokio::task::spawn_blocking(move || {
                     read_regular_string_nofollow_bounded(&read_path, MAX_SEARCH_FILE_BYTES)
@@ -791,15 +830,22 @@ impl LocalSearchBackend {
     ) {
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        Self::search_dir_names_depth_guarded(pattern, dir, &guard, &safety, results, depth).await;
+        let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+        let mut found = NameMatches::default();
+        Self::search_dir_names_depth_guarded(
+            pattern, dir, &real, &guard, &safety, &mut found, depth,
+        )
+        .await;
+        results.extend(found.files);
     }
 
     async fn search_dir_names_depth_guarded(
         pattern: &Regex,
         dir: &std::path::Path,
+        real: &std::path::Path,
         guard: &CredentialGuard,
         safety: &hermes_config::file_safety::ReadSafetyGuard,
-        results: &mut Vec<Value>,
+        found: &mut NameMatches,
         depth: u32,
     ) {
         if depth >= MAX_SEARCH_DEPTH {
@@ -813,13 +859,6 @@ impl LocalSearchBackend {
 
         let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(file_type) = entry.file_type().await else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
@@ -827,13 +866,17 @@ impl LocalSearchBackend {
                 continue;
             }
 
-            let is_dir = file_type.is_dir();
-            if !Self::search_entry_allowed(&path, is_dir, guard, safety) {
+            let Some(is_dir) = unlinked_is_dir(&entry).await else {
+                found.skipped_links += 1;
+                continue;
+            };
+            let real = real.join(entry.file_name());
+            if !Self::search_entry_allowed(&real, is_dir, guard, safety) {
                 continue;
             }
 
             if pattern.is_match(name) {
-                results.push(json!({
+                found.files.push(json!({
                     "path": path.display().to_string(),
                     "name": name,
                     "is_dir": is_dir,
@@ -844,9 +887,10 @@ impl LocalSearchBackend {
                 Box::pin(Self::search_dir_names_depth_guarded(
                     pattern,
                     &path,
+                    &real,
                     guard,
                     safety,
-                    results,
+                    found,
                     depth + 1,
                 ))
                 .await;
@@ -1690,5 +1734,150 @@ mod tests {
             assert!(names.contains("safe.txt"), "{names}");
             assert!(!names.contains("linked_key.txt"), "{names}");
         }
+    }
+
+    /// Searches `root` for `needle` by content and for `*` by name, and returns the final
+    /// names found by each.
+    async fn search_both(root: &std::path::Path) -> Result<[Vec<String>; 2], ToolError> {
+        let (backend, root) = (LocalSearchBackend::new(), root.to_str().unwrap());
+        let content = backend
+            .search_content("needle", root, None, None, None, Some("files_only"), None)
+            .await?;
+        let names = backend.search_files("*", root, None, None).await?;
+        Ok([content, names].map(|raw| {
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            let mut names: Vec<String> = parsed["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| {
+                    let path = file.as_str().or(file["path"].as_str()).unwrap();
+                    let name = std::path::Path::new(path).file_name().unwrap();
+                    name.to_str().unwrap().to_owned()
+                })
+                .collect();
+            names.sort();
+            names
+        }))
+    }
+
+    #[test]
+    fn searches_leave_out_credentials_however_the_root_is_spelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        for file in [
+            "auth/tokens.json",
+            "credential_guard/config.rs",
+            "skills/list.md",
+            "my_secret.txt",
+            "notes.txt",
+            ".config/gcloud/key.txt",
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "needle").unwrap();
+        }
+        let mut roots = vec![home.clone(), home.join("skills").join("..")];
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            roots.push(link);
+        }
+        let vars = [
+            ("HERMES_HOME", Some(home.as_path())),
+            ("REFORMED_AGENT_HOME", None),
+        ];
+        crate::test_env::with_env(&vars, || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            for root in roots {
+                let [content, names] = runtime.block_on(search_both(&root)).unwrap();
+                assert_eq!(content, ["config.rs", "list.md", "notes.txt"], "{root:?}");
+                assert_eq!(
+                    names,
+                    [
+                        "config.rs",
+                        "credential_guard",
+                        "list.md",
+                        "notes.txt",
+                        "skills"
+                    ],
+                    "{root:?}"
+                );
+            }
+            // The name marks a file, not a folder.
+            let [content, _] = runtime
+                .block_on(search_both(&home.join("credential_guard")))
+                .unwrap();
+            assert_eq!(content, ["config.rs"]);
+            #[cfg(unix)]
+            assert_eq!(
+                runtime
+                    .block_on(search_both(&home.join(".config")))
+                    .unwrap(),
+                [Vec::<String>::new(), Vec::new()]
+            );
+            for (root, reason) in [
+                ("auth", "Access denied"),
+                ("my_secret.txt", "Access denied"),
+                ("absent", "does not exist"),
+            ] {
+                let root = home.join(root);
+                let search = LocalSearchBackend::new();
+                let content = search.search_content(
+                    "needle",
+                    root.to_str().unwrap(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let content = runtime.block_on(content).unwrap_err().to_string();
+                assert!(content.contains(reason), "{content}");
+                let names = search.search_files("*", root.to_str().unwrap(), None, None);
+                let names = runtime.block_on(names).unwrap_err().to_string();
+                assert!(names.contains(reason), "{names}");
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn searches_report_the_links_and_large_files_they_skip() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, size) in [
+            ("at.txt", MAX_SEARCH_FILE_BYTES),
+            ("over.txt", MAX_SEARCH_FILE_BYTES + 1),
+        ] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, "needle\n").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_len(size as u64).unwrap();
+        }
+        #[cfg(unix)]
+        for link in ["shared", "node_modules"] {
+            std::os::unix::fs::symlink(tmp.path(), tmp.path().join(link)).unwrap();
+        }
+        let links = if cfg!(unix) { json!(1) } else { Value::Null };
+        let (backend, root) = (LocalSearchBackend::new(), tmp.path().to_str().unwrap());
+
+        for (glob, large_files) in [(None, json!(1)), (Some("at*"), Value::Null)] {
+            for mode in ["content", "files_only", "count"] {
+                let raw = backend
+                    .search_content("needle", root, glob, None, None, Some(mode), None)
+                    .await
+                    .unwrap();
+                let parsed: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(parsed["total"], 1, "{raw}");
+                assert_eq!(parsed["skipped_links"], links, "{raw}");
+                assert_eq!(parsed["skipped_large_files"], large_files, "{raw}");
+            }
+        }
+
+        let raw = backend.search_files("*", root, None, None).await.unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["total"], 2, "{raw}");
+        assert_eq!(parsed["skipped_links"], links, "{raw}");
+        assert_eq!(parsed["skipped_large_files"], Value::Null, "{raw}");
     }
 }

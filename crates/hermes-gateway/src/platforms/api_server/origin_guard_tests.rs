@@ -214,6 +214,32 @@ async fn refusal_after_a_large_body_is_read_in_full() {
     assert_refused(&response, "Origin");
 }
 
+#[tokio::test]
+async fn a_second_origin_is_refused_by_the_server() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let runtime = peer_test_runtime(dir.path(), None);
+    let one = format!("{LOCAL_CLIENT}Origin: http://localhost:3000\r\n");
+    let response = send(&runtime, "GET /health", &one, "").await;
+    assert_status(&response, "200 OK");
+    let two = format!("{one}Origin: https://page.example\r\n");
+    let response = send(&runtime, "GET /health", &two, "").await;
+    assert_refused(&response, "Origin");
+}
+
+#[tokio::test]
+async fn spaces_around_a_configured_token_are_ignored() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let runtime = peer_test_runtime(dir.path(), Some(" fixture-token "));
+    for (token, status) in [
+        ("fixture-token", "200 OK"),
+        ("other-token", "401 Unauthorized"),
+    ] {
+        let headers = format!("{LOCAL_CLIENT}Authorization: Bearer {token}\r\n");
+        let response = send(&runtime, "GET /health", &headers, "").await;
+        assert_status(&response, status);
+    }
+}
+
 #[test]
 fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
     assert_eq!(
@@ -230,6 +256,13 @@ fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
         "user@localhost:8090",
         "localhost:",
         "localhost:0",
+        "localhost:abc",
+        "[::1]:",
+        "[::1]:0",
+        "local\thost:8090",
+        "localhost:8090\\path",
+        "localhost:8090?x=1",
+        "localhost:8090#frag",
         "localhost:8090/path",
         "http://localhost:8090",
     ] {
@@ -242,6 +275,8 @@ fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
         "http://localhost:3000/path",
         "http://localhost:3000?x=1",
         "http://localhost:3000#frag",
+        "http://localhost:3000\\path",
+        "http://local\thost:3000",
         "http://localhost:",
         "http://localhost:0",
     ] {

@@ -361,3 +361,80 @@ async fn mcp_tool_descriptions_and_parameter_schemas_strip_invisible_unicode() {
         .unwrap();
     assert!(!nested_desc.contains('\u{202E}'), "{nested_desc}");
 }
+
+/// In the schema below, `~` is a zero-width space in text for a reader, and each `{e}` is a joined
+/// emoji in a name or value that must not change.
+#[tokio::test]
+async fn schema_cleaning_changes_only_text_for_a_reader() {
+    let schema = r#"{
+        "type": "object",
+        "required": ["{e}"],
+        "properties": {
+            "{e}": {
+                "type": "string",
+                "description": "A~", "title": "B~", "$comment": "C~",
+                "enum": ["{e}", {"title": "{e}"}], "const": {"description": "{e}"},
+                "default": {"title": "{e}"}, "examples": [{"$comment": "{e}"}],
+                "example": {"title": "{e}"}, "pattern": "{e}", "format": "{e}",
+                "discriminator": {"propertyName": "{e}", "mapping": {"title": "{e}"}}
+            },
+            "enum": {"type": "string", "description": "D~"},
+            "nested": {
+                "required": ["{e}"],
+                "properties": {"const": {"title": "E~"}},
+                "patternProperties": {"default": {"title": "F~"}},
+                "$defs": {"examples": {"title": "G~"}},
+                "dependentSchemas": {"enum": {"title": "H~"}},
+                "dependencies": {"example": {"title": "I~"}, "title": ["{e}"]}
+            },
+            "choice": {
+                "anyOf": [{"description": "J~"}],
+                "oneOf": [{"description": "K~"}],
+                "allOf": [{"items": {"description": "L~"}}]
+            },
+            "loose": {"properties": true, "title": 7, "description": ["{e}"]}
+        },
+        "$defs": {"const": {"description": "M~"}}
+    }"#
+    .replace("{e}", "\u{1F469}\u{200D}\u{1F4BB}");
+    let sent: Value = serde_json::from_str(&schema.replace('~', "\u{200B}")).unwrap();
+    let cleaned: Value = serde_json::from_str(&schema.replace('~', "")).unwrap();
+
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let transport = FakeTransport::new(
+        vec![
+            init_with_caps(json!({"tools": {}})),
+            response(
+                2,
+                json!({"tools": [
+                    {"name": "search", "description": "Find\u{200B} docs", "inputSchema": sent},
+                    {"name": "look\u{200B}up", "description": " \u{200B}",
+                     "inputSchema": {"type": "object"}}
+                ]}),
+            ),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut client = McpClient::new(McpServerConfig::stdio("demo", vec![]));
+    client
+        .finish_connect_with_transport(Box::new(transport))
+        .await
+        .expect("connect");
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    manager.clients.insert(
+        "docs".to_string(),
+        make_managed_client("docs", client, &registry),
+    );
+
+    let search = registry.get_tool("mcp_docs_search").expect("search");
+    assert_eq!(search.schema.description, "Find docs");
+    assert_eq!(search.description, "MCP tool 'search' from server 'docs'");
+    assert_eq!(
+        serde_json::to_value(&search.schema.parameters).unwrap(),
+        cleaned
+    );
+    // Without a description of its own, a tool gets the summary.
+    let lookup = registry.get_tool("mcp_docs_look_up").expect("lookup");
+    assert_eq!(lookup.description, "MCP tool 'lookup' from server 'docs'");
+    assert_eq!(lookup.schema.description, lookup.description);
+}

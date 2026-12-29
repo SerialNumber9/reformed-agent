@@ -3,6 +3,7 @@
 
 use hermes_core::authority::TargetDescriptor;
 
+use super::flags::{is_powershell_flag, package_publish_subcommand};
 use super::{is_env_assignment, normalize_exe, strip_wrapper_prefix};
 
 fn git_subcommand(tokens: &[String]) -> Option<String> {
@@ -30,43 +31,6 @@ fn is_non_read_http_method(m: &str) -> bool {
         m.trim().to_ascii_lowercase().as_str(),
         "get" | "head" | "options"
     )
-}
-
-fn package_publish_subcommand<'a>(exe: &str, lower: &'a [String]) -> Option<&'a str> {
-    let mut i = 1;
-    while i < lower.len() {
-        let tok = lower[i].as_str();
-        if tok == "--" {
-            return lower.get(i + 1).map(String::as_str);
-        }
-        if exe == "cargo" && tok.starts_with('+') {
-            i += 1;
-            continue;
-        }
-        let takes_value = match exe {
-            "cargo" => matches!(
-                tok,
-                "-c" | "--config" | "-z" | "--color" | "--manifest-path"
-            ),
-            "npm" => matches!(
-                tok,
-                "--prefix" | "-c" | "--userconfig" | "--workspace" | "-w"
-            ),
-            "pnpm" => matches!(tok, "-c" | "--dir" | "--filter" | "-f"),
-            "yarn" => matches!(tok, "--cwd" | "--use-yarnrc"),
-            _ => false,
-        };
-        if takes_value {
-            i += 2;
-            continue;
-        }
-        if tok.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return Some(tok);
-    }
-    None
 }
 
 pub(super) fn classify_ship_code_tokens(
@@ -279,14 +243,14 @@ pub(super) fn classify_windows_floor_tokens(
         exe.as_str(),
         "rd" | "rmdir" | "del" | "erase" | "remove-item" | "ri" | "rm"
     ) {
+        // PowerShell and GNU rm accept abbreviations of their flags.
         let has_recursive = lower.iter().skip(1).any(|t| {
-            matches!(
-                t.as_str(),
-                "/s" | "-s" | "-r" | "-rf" | "-fr" | "--recursive" | "/f"
-            ) || t
-                .strip_prefix('-')
-                .is_some_and(|flag| !flag.is_empty() && "recurse".starts_with(flag))
-                || (t.starts_with('-') && !t.starts_with("--") && t.contains('r') && t.len() <= 4)
+            matches!(t.as_str(), "/s" | "-s" | "/f")
+                || (t.starts_with('-')
+                    && t.contains('r')
+                    && (t.len() <= 4
+                        || "-recurse".starts_with(t.as_str())
+                        || "--recursive".starts_with(t.as_str())))
         });
         let has_root = lower.iter().skip(1).any(|t| is_windows_root_target(t));
         if has_recursive && has_root {
@@ -311,12 +275,10 @@ pub(super) fn classify_windows_floor_tokens(
         ));
     }
     if matches!(exe.as_str(), "powershell" | "pwsh")
-        && lower.iter().skip(1).any(|t| {
-            let stripped = t.strip_prefix('-').or_else(|| t.strip_prefix('/'));
-            stripped.is_some_and(|flag| {
-                flag == "ec" || (!flag.is_empty() && "encodedcommand".starts_with(flag))
-            })
-        })
+        && lower
+            .iter()
+            .skip(1)
+            .any(|t| is_powershell_flag(t, "encodedcommand") || is_powershell_flag(t, "ec"))
     {
         return Some((
             TargetDescriptor::WinFloorEncodedPowershell,

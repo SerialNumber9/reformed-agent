@@ -17,6 +17,7 @@ use std::time::Duration;
 mod authority_guards;
 mod pipe_shell;
 mod saved_mode;
+mod token_checks;
 
 pub use authority_guards::{detect_ship_code_command, detect_windows_dangerous_command};
 pub(crate) use pipe_shell::stdin_code::{
@@ -24,6 +25,7 @@ pub(crate) use pipe_shell::stdin_code::{
 };
 pub(crate) use saved_mode::local_yolo_requested;
 pub use saved_mode::{approval_state_from_env, persistent_approval_mode, ApprovalState};
+use token_checks::{dangerous_tokens_finding, denied_tokens_match, hardline_tokens_reason};
 
 // ---------------------------------------------------------------------------
 // ApprovalDecision
@@ -1020,8 +1022,8 @@ fn dangerous_command_findings(command: &str) -> Vec<DangerousCommandFinding> {
         }
     }
     for tokens in &read.commands {
-        if let Some((key, desc)) = dangerous_tokens_finding(tokens, true) {
-            add(key, desc);
+        if let Some(danger) = dangerous_tokens_finding(tokens, true) {
+            add(danger, danger);
         }
     }
     if let Some(reason) = read.ask {
@@ -1594,17 +1596,16 @@ impl ApprovalManager {
     }
 
     fn matches_denied_patterns(&self, command: &str) -> bool {
-        let read = pipe_shell::command_lines::command_lines(command).ok();
-        if read.as_ref().is_some_and(|read| {
-            read.commands
-                .iter()
-                .any(|tokens| denied_tokens_match(tokens))
-        }) {
+        let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
+        if read
+            .commands
+            .iter()
+            .any(|tokens| denied_tokens_match(tokens))
+        {
             return true;
         }
-        let lines = read.map(|read| read.lines).unwrap_or_default();
         std::iter::once(command)
-            .chain(lines.iter().map(String::as_str))
+            .chain(read.lines.iter().map(String::as_str))
             .any(|text| {
                 DENIED_PATTERNS
                     .iter()
@@ -1614,23 +1615,27 @@ impl ApprovalManager {
     }
 
     fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
-        let read = pipe_shell::command_lines::command_lines(command).ok();
+        let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
         if pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || read.as_ref().is_some_and(|read| {
-                read.ask.is_some()
-                    || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
-                    || read
-                        .commands
-                        .iter()
-                        .any(|tokens| dangerous_tokens_finding(tokens, false).is_some())
-            })
+            || read.ask.is_some()
+            || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
+            || read
+                .partial
+                .iter()
+                .any(|&at| ENV_FILE_BELOW_EXPANSION.is_match(&read.lines[at]))
+            || read
+                .commands
+                .iter()
+                .any(|tokens| dangerous_tokens_finding(tokens, false).is_some())
         {
             return ApprovalDecision::RequiresConfirmation;
         }
-        let extra_lines = read.map(|read| read.lines).unwrap_or_default();
-        for text in std::iter::once(command).chain(extra_lines.iter().map(String::as_str)) {
+        // The path of a partial line is not the one written to.
+        let lines = read.lines.iter().enumerate();
+        let whole = lines.filter(|(at, _)| !read.partial.contains(at));
+        for text in std::iter::once(command).chain(whole.map(|(_, line)| line.as_str())) {
             let normalized = collapse_command(text);
             if delete_without_where(&normalized) {
                 return ApprovalDecision::RequiresConfirmation;
@@ -1736,9 +1741,8 @@ impl ApprovalManager {
                 return ApprovalDecision::Denied;
             }
             let ship_code = authority_guards::detect_ship_code_command(line)
-                .filter(|(target, _)| {
-                    ask_unread || *target != TargetDescriptor::ShipCodeUnparsedWrapper
-                })
+                // The Windows check below decides on a line that cannot be read.
+                .filter(|(target, _)| *target != TargetDescriptor::ShipCodeUnparsedWrapper)
                 .filter(|_| unattended);
             let windows = detect_windows_dangerous_command(line).filter(|(target, _)| {
                 ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand

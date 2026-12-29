@@ -204,24 +204,21 @@ fn register_mcp_tools_in_registry(
 
         let mut schema = tool.clone();
         schema.name = registered_name.clone();
-        schema.description = crate::boundary::sanitize_model_text(&schema.description);
-        if schema.description.trim().is_empty() {
-            schema.description = crate::boundary::sanitize_model_text(&format!(
-                "MCP tool '{}' from server '{}'",
-                tool.name, server_name
-            ));
-        }
-        if let Ok(raw_params) = serde_json::to_value(&schema.parameters) {
-            let sanitized_params = sanitize_json_schema_text(raw_params, false);
-            if let Ok(sanitized_schema) = serde_json::from_value(sanitized_params) {
-                schema.parameters = sanitized_schema;
-            }
-        }
-        let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let summary = crate::boundary::sanitize_model_text(&format!(
             "MCP tool '{}' from server '{}'",
             tool.name, server_name
         ));
+        schema.description = crate::boundary::sanitize_model_text(&schema.description);
+        if schema.description.trim().is_empty() {
+            schema.description = summary.clone();
+        }
+        let parameters = &mut schema.parameters;
+        for named in [&mut parameters.properties, &mut parameters.defs] {
+            for subschema in named.iter_mut().flat_map(|map| map.values_mut()) {
+                sanitize_schema_text(subschema);
+            }
+        }
+        let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let handler = Arc::new(RegisteredMcpToolHandler {
             client: Arc::clone(&client),
             server_name: server_name.to_string(),
@@ -875,42 +872,32 @@ impl McpManager {
     }
 }
 
-/// Sanitize only human-readable documentation fields (`description`, `title`,
-/// `$comment`) inside a JSON Schema, preserving property names and
-/// machine-readable values (`enum`, `const`, `default`, `examples`, `pattern`,
-/// `required`).
-fn sanitize_json_schema_text(value: serde_json::Value, in_named_map: bool) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (key, val) in map {
-                let next_val = if in_named_map {
-                    sanitize_json_schema_text(val, false)
-                } else {
-                    match key.as_str() {
-                        "description" | "title" | "$comment" => match val {
-                            serde_json::Value::String(s) => {
-                                serde_json::Value::String(crate::boundary::sanitize_model_text(&s))
-                            }
-                            other => other,
-                        },
-                        "properties" | "patternProperties" | "$defs" | "definitions"
-                        | "dependentSchemas" => sanitize_json_schema_text(val, true),
-                        "enum" | "const" | "default" | "examples" | "pattern" | "required" => val,
-                        _ => sanitize_json_schema_text(val, false),
+/// Cleans the text written for a reader (`description`, `title`, `$comment`) in the JSON Schema
+/// `schema`. Names, and values that a program compares, stay exactly as the server sent them.
+fn sanitize_schema_text(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match (key.as_str(), value) {
+                    ("description" | "title" | "$comment", Value::String(text)) => {
+                        *text = crate::boundary::sanitize_model_text(text);
                     }
-                };
-                out.insert(key, next_val);
+                    (
+                        "enum" | "const" | "default" | "examples" | "example" | "discriminator",
+                        _,
+                    ) => {}
+                    // The keys here are names the server chose, even one such as `enum`.
+                    (
+                        "properties" | "patternProperties" | "$defs" | "dependentSchemas"
+                        | "dependencies",
+                        Value::Object(named),
+                    ) => named.values_mut().for_each(sanitize_schema_text),
+                    (_, value) => sanitize_schema_text(value),
+                }
             }
-            serde_json::Value::Object(out)
         }
-        serde_json::Value::Array(items) => serde_json::Value::Array(
-            items
-                .into_iter()
-                .map(|item| sanitize_json_schema_text(item, false))
-                .collect(),
-        ),
-        other => other,
+        Value::Array(items) => items.iter_mut().for_each(sanitize_schema_text),
+        _ => {}
     }
 }
 

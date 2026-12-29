@@ -27,34 +27,24 @@ fn header_values<'a>(headers: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Refuses what `Url::parse` would drop or accept beside the host: control characters, user
+/// info, a path, a query, a fragment, an empty port and port 0.
 fn has_valid_authority_syntax(raw: &str) -> bool {
-    if raw.is_empty()
-        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
-        || raw.contains(['@', '?', '#', '\\'])
-    {
+    if raw.chars().any(char::is_control) || raw.contains(['@', '?', '#', '\\']) {
         return false;
     }
-    // Reject trailing colon without port (e.g. `localhost:`) or port 0 (`localhost:0`).
     let authority = raw.split_once("://").map_or(raw, |(_, rest)| rest);
     if authority.contains('/') {
         return false;
     }
-    let port_part = if let Some(after_bracket) = authority.strip_prefix('[') {
+    let port = if let Some(after_bracket) = authority.strip_prefix('[') {
         after_bracket
             .split_once(']')
             .and_then(|(_, rest)| rest.strip_prefix(':'))
     } else {
         authority.rsplit_once(':').map(|(_, p)| p)
     };
-    if let Some(port) = port_part {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        if port.parse::<u16>().ok().filter(|&p| p != 0).is_none() {
-            return false;
-        }
-    }
-    true
+    port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port != 0))
 }
 
 fn is_loopback_url(raw: &str) -> bool {
@@ -65,15 +55,6 @@ fn is_loopback_url(raw: &str) -> bool {
         return false;
     };
     if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-        || url.port() == Some(0)
-    {
         return false;
     }
     url.host().is_some_and(|host| match host {
@@ -89,7 +70,7 @@ pub(super) fn refused_header(headers: &str) -> Option<&'static str> {
     if hosts.len() > 1
         || hosts
             .first()
-            .is_some_and(|host| host.contains("://") || !is_loopback_url(&format!("http://{host}")))
+            .is_some_and(|host| !is_loopback_url(&format!("http://{host}")))
     {
         return Some("Host");
     }

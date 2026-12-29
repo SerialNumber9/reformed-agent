@@ -25,6 +25,94 @@ async fn cancelling_a_caller_does_not_release_a_running_edit() {
     drop(lock.lock().await);
 }
 
+#[tokio::test]
+async fn cancelling_an_accept_does_not_split_the_edit_from_its_status() {
+    for kind in ["file_write", "content_replace"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target.txt");
+        let status = tmp.path().join("status.txt");
+        fs::write(&target, "old").unwrap();
+        let txn = PreviewTransaction {
+            id: "txn".into(),
+            kind: kind.into(),
+            status: "accepted".into(),
+            created_at: "t0".into(),
+            updated_at: "t0".into(),
+            payload: json!({
+                "path": target, "content": "new", "old_string": "old", "new_string": "new"
+            }),
+        };
+        let lock = file_edit_lock(&target).await;
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        let saved = status.clone();
+        let caller = tokio::spawn(async move {
+            let save = move || {
+                started.send(()).unwrap();
+                release
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                fs::write(saved, "accepted").map_err(io_err("save"))
+            };
+            apply_transaction(&txn, save).await
+        });
+        ready.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(lock.try_lock().is_err());
+        finish.send(()).unwrap();
+        drop(lock.lock().await);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new", "{kind}");
+        assert_eq!(fs::read_to_string(&status).unwrap(), "accepted", "{kind}");
+    }
+}
+
+/// 2 calls that settle one transaction at the same time: the first wins.
+#[tokio::test]
+async fn a_transaction_is_settled_once_when_2_calls_overlap() {
+    for second in ["accept", "reject"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = UltraFeatureState::new(tmp.path().join("state"));
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, "a").unwrap();
+        let payload = json!({"path": target, "old_string": "a", "new_string": "ab"});
+        let create = json!({"action": "create", "kind": "content_replace", "payload": payload});
+        let created = transaction_preview(create, &state).await.unwrap();
+        let id = serde_json::from_str::<Value>(&created).unwrap()["id"].clone();
+        let settle =
+            |action: &str| transaction_preview(json!({"action": action, "id": id}), &state);
+        let (first, second) = tokio::join!(settle("accept"), settle(second));
+        first.unwrap();
+        let refused = second.unwrap_err().to_string();
+        assert!(refused.contains("status is 'accepted'"), "{refused}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "ab");
+    }
+}
+
+#[tokio::test]
+async fn a_conflict_file_changed_before_its_turn_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("merge.txt");
+    fs::write(&path, "<<<<<<< a\nleft\n=======\nright\n>>>>>>> b\n").unwrap();
+    let lock = file_edit_lock(&path).await;
+    let turn = lock.clone().lock_owned().await;
+    let holders = Arc::strong_count(&lock);
+    let resolve = json!({"action": "resolve", "path": path, "index": 0, "choice": "ours"});
+    let caller = tokio::spawn(resolve_conflict(resolve));
+    // The call has read the file once it asks for the lock.
+    while Arc::strong_count(&lock) == holders && !caller.is_finished() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    fs::write(&path, "changed\n").unwrap();
+    drop(turn);
+    let refused = caller.await.unwrap().unwrap_err().to_string();
+    assert!(
+        refused.contains("changed while awaiting write guard"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "changed\n");
+}
+
 async fn seed_file_write_txn(
     initial: &str,
     next: &str,
@@ -61,9 +149,9 @@ async fn preview_reserves_space_for_the_final_status_and_timestamp() {
         // One byte for the status and up to ten for fractional seconds.
         let size = 2_097_152 - overhead - 11;
         txn.payload["padding"] = Value::String("x".repeat(size));
-        commit_transaction(&state, &txn).await.unwrap();
+        save_transaction(&state, &txn).unwrap()().unwrap();
         txn.payload["padding"] = Value::String("x".repeat(size + 1));
-        assert!(commit_transaction(&state, &txn).await.is_err());
+        assert!(save_transaction(&state, &txn).is_err());
         transaction_preview(json!({"action": action, "id": id}), &state)
             .await
             .unwrap();
@@ -149,8 +237,8 @@ async fn transaction_preview_blocks_replay_of_rejected_transaction() {
     );
 }
 
-#[tokio::test]
-async fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
+#[test]
+fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = UltraFeatureState::new(tmp.path().join("state"));
 
@@ -181,12 +269,12 @@ async fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
         updated_at: "t0".into(),
         payload: json!({}),
     };
-    assert!(commit_transaction(&state, &dummy).await.is_err());
+    assert!(save_transaction(&state, &dummy).is_err());
 
     let blocked = UltraFeatureState::new(tmp.path().join("blocked"));
     fs::remove_dir_all(blocked.transactions_dir()).expect("rm dir");
     fs::write(blocked.transactions_dir(), "blocker").expect("write blocker");
-    assert!(commit_transaction(&blocked, &dummy).await.is_err());
+    assert!(save_transaction(&blocked, &dummy).unwrap()().is_err());
 }
 
 #[tokio::test]

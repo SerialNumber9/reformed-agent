@@ -523,7 +523,8 @@ mod tests {
         .unwrap();
         adapter.api_base = "http://127.0.0.1:1".into();
         for bad_id in [
-            "", ".", "..", "../admin", "u1?a=b", "u1#frag", "u1/x", "u1%2f..",
+            "", ".", "..", "../admin", "u1?a=b", "u1#frag", "u1/x", "u1%2f..", "u1\\x", "u 1",
+            "u1\u{7}",
         ] {
             assert!(
                 adapter.chat_endpoint(bad_id, "messages").is_err(),
