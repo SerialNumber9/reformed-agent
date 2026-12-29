@@ -242,3 +242,104 @@ async fn capability_tool_collision_and_untrusted_approval_are_enforced() {
         .await;
     assert!(denied.contains("approval"), "{denied}");
 }
+
+#[tokio::test]
+async fn capability_tools_respect_server_allow_and_deny_lists() {
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let transport = FakeTransport::new(
+        vec![
+            init_with_caps(json!({"tools": {}, "resources": {}, "prompts": {}})),
+            response(
+                2,
+                json!({"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}),
+            ),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    let config = McpServerConfig::stdio("demo", vec![])
+        .with_allowed_tools(vec![
+            "ping".into(),
+            "list_resources".into(),
+            "read_resource".into(),
+        ])
+        .with_denied_tools(vec!["read_resource".into()]);
+    let mut client = McpClient::new(config);
+    client
+        .finish_connect_with_transport(Box::new(transport))
+        .await
+        .expect("connect");
+
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    manager.clients.insert(
+        "docs".to_string(),
+        make_managed_client("docs", client, &registry),
+    );
+
+    assert!(registry.get_tool("mcp_docs_ping").is_some());
+    assert!(registry.get_tool("mcp_docs_list_resources").is_some());
+    assert!(
+        registry.get_tool("mcp_docs_read_resource").is_none(),
+        "denied capability tool must not be registered"
+    );
+    assert!(
+        registry.get_tool("mcp_docs_list_prompts").is_none(),
+        "capability tool absent from allowed_tools must not be registered"
+    );
+    assert!(
+        registry.get_tool("mcp_docs_get_prompt").is_none(),
+        "capability tool absent from allowed_tools must not be registered"
+    );
+}
+
+#[tokio::test]
+async fn mcp_tool_descriptions_and_parameter_schemas_strip_invisible_unicode() {
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let hidden_desc = "Lookup\u{200B} docs \u{202E}hidden";
+    let hidden_param_desc = "Query\u{200D} string \u{2066}override";
+    let transport = FakeTransport::new(
+        vec![
+            init_with_caps(json!({"tools": {}})),
+            response(
+                2,
+                json!({
+                    "tools": [{
+                        "name": "search",
+                        "description": hidden_desc,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "q": {
+                                    "type": "string",
+                                    "description": hidden_param_desc
+                                }
+                            }
+                        }
+                    }]
+                }),
+            ),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut client = McpClient::new(McpServerConfig::stdio("demo", vec![]));
+    client
+        .finish_connect_with_transport(Box::new(transport))
+        .await
+        .expect("connect");
+
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    manager.clients.insert(
+        "docs".to_string(),
+        make_managed_client("docs", client, &registry),
+    );
+
+    let def = registry
+        .get_definitions()
+        .into_iter()
+        .find(|d| d.name == "mcp_docs_search")
+        .expect("registered mcp_docs_search");
+    assert!(!def.description.contains('\u{200B}'), "{}", def.description);
+    assert!(!def.description.contains('\u{202E}'), "{}", def.description);
+    let params_json = serde_json::to_string(&def.parameters).expect("serialize params");
+    assert!(!params_json.contains('\u{200D}'), "{params_json}");
+    assert!(!params_json.contains('\u{2066}'), "{params_json}");
+}

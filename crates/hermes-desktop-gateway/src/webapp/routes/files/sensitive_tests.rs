@@ -7,9 +7,9 @@ use super::{sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES};
 
 #[test]
 fn sensitive_constants_stay_lowercase_and_complete() {
-    assert_eq!(SENSITIVE_FILES.len(), 44);
-    assert_eq!(SENSITIVE_EXTENSIONS.len(), 8);
-    assert_eq!(SENSITIVE_DIRS.len(), 30);
+    assert_eq!(SENSITIVE_FILES.len(), 55);
+    assert_eq!(SENSITIVE_EXTENSIONS.len(), 9);
+    assert_eq!(SENSITIVE_DIRS.len(), 39);
     for ext in SENSITIVE_EXTENSIONS {
         assert!(!ext.starts_with('.'), "unexpected leading dot in {ext}");
         assert_eq!(ext, ext.to_ascii_lowercase(), "non-lowercase {ext}");
@@ -88,7 +88,12 @@ fn sensitive_extension_components_and_windows_trailing_variants_are_blocked() {
         "/h/proj/secrets.yaml",
         "/h/proj/oauth_creds.json",
         "/h/proj/service_account.json",
+        "/h/proj/service-account.json",
         "/h/.gitconfig",
+        "/h/.bashrc",
+        "/h/.zsh_history",
+        "/h/.config/git/config",
+        "/h/.hermes/vault/store.bin",
     ] {
         assert!(sensitive(Path::new(blocked)), "expected blocked: {blocked}");
     }

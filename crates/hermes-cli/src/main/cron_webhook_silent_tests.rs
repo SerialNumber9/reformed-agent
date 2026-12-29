@@ -6,11 +6,8 @@ use super::*;
 fn ok_event(output: Option<&str>, snippet: Option<&str>) -> CronCompletionEvent {
     let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
     job.name = Some("inventory".into());
-    let mut ev = CronCompletionEvent::new(
-        &job,
-        "schedule",
-        Ok(&hermes_core::AgentResult::default()),
-    );
+    let mut ev =
+        CronCompletionEvent::new(&job, "schedule", Ok(&hermes_core::AgentResult::default()));
     ev.assistant_output = output.map(str::to_string);
     ev.assistant_snippet = snippet.map(str::to_string);
     ev
@@ -64,7 +61,8 @@ fn cron_platform_delivery_text_preserves_snippet_fallback_and_failure_delivery()
 
     let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
     job.name = Some("inventory".into());
-    let mut failed = CronCompletionEvent::new(&job, "schedule", Err(" [SILENT] runner crashed ".into()));
+    let mut failed =
+        CronCompletionEvent::new(&job, "schedule", Err(" [SILENT] runner crashed ".into()));
     failed.assistant_output = Some("[SILENT]".into());
     assert_eq!(
         cron_platform_delivery_text(&failed),

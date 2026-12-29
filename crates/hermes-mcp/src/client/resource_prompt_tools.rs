@@ -203,6 +203,14 @@ pub(super) fn register_mcp_capability_tools(
     let toolset_name = mcp_toolset_name(server_name);
     let mut registered = Vec::new();
     for op in ops {
+        if !config.allows_tool_on(Some(server_name), op.suffix()) {
+            tracing::debug!(
+                "Skipping MCP capability tool '{}' on '{}' (filtered by server tool policy)",
+                op.suffix(),
+                server_name
+            );
+            continue;
+        }
         let registered_name = mcp_registered_tool_name(server_name, op.suffix());
         if !seen.insert(registered_name.clone()) || registry.get_tool(&registered_name).is_some() {
             warn!("Skipping duplicate MCP capability tool '{registered_name}' on '{server_name}'");

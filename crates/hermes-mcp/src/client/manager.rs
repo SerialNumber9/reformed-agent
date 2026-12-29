@@ -204,10 +204,24 @@ fn register_mcp_tools_in_registry(
 
         let mut schema = tool.clone();
         schema.name = registered_name.clone();
+        schema.description = crate::boundary::sanitize_model_text(&schema.description);
         if schema.description.trim().is_empty() {
-            schema.description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
+            schema.description = crate::boundary::sanitize_model_text(&format!(
+                "MCP tool '{}' from server '{}'",
+                tool.name, server_name
+            ));
+        }
+        if let Ok(raw_params) = serde_json::to_value(&schema.parameters) {
+            let sanitized_params = crate::boundary::sanitize_model_value(raw_params);
+            if let Ok(sanitized_schema) = serde_json::from_value(sanitized_params) {
+                schema.parameters = sanitized_schema;
+            }
         }
         let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
+        let summary = crate::boundary::sanitize_model_text(&format!(
+            "MCP tool '{}' from server '{}'",
+            tool.name, server_name
+        ));
         let handler = Arc::new(RegisteredMcpToolHandler {
             client: Arc::clone(&client),
             server_name: server_name.to_string(),
@@ -229,7 +243,7 @@ fn register_mcp_tools_in_registry(
             },
             Vec::new(),
             true,
-            format!("MCP tool '{}' from server '{}'", tool.name, server_name),
+            summary,
             "mcp",
             None,
         );

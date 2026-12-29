@@ -1778,6 +1778,7 @@ pub const STARTUP_ONLY_ENV: &[&str] = &[
     REQUIRE_RECORDED_PLUGINS_ENV,
     ENABLE_PROJECT_ENV,
     WORKTREE_ENV,
+    MANAGED_DIR_ENV,
 ];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
@@ -1786,6 +1787,8 @@ pub const ENABLE_PROJECT_ENV: &str = "HERMES_ENABLE_PROJECT_ENV";
 /// The worktree that `--worktree` started this process or its parent in. Whilst it is set, no
 /// `.env` file or managed setting replaces `TERMINAL_CWD`.
 pub const WORKTREE_ENV: &str = "HERMES_WORKTREE";
+/// Administrator-managed policy directory; must come only from the startup environment.
+pub const MANAGED_DIR_ENV: &str = "HERMES_MANAGED_DIR";
 
 /// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
 /// any letter case where variable names ignore it. Each dropped key is

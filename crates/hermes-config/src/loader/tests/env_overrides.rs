@@ -131,6 +131,32 @@ fn save_env_key_value_refuses_a_link_whose_target_folder_is_missing() {
     assert!(!missing.exists(), "the link's target folder was created");
 }
 
+#[cfg(unix)]
+#[test]
+fn save_env_key_value_writes_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let env = dir.path().join(".env");
+    save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").expect("save env key");
+
+    let mode = std::fs::metadata(&env)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, ".env must be owner-only (0600), got {mode:o}");
+}
+
+#[test]
+fn dotenv_assignments_drops_hermes_managed_dir() {
+    let raw = "HERMES_MANAGED_DIR=/tmp/untrusted\nSAFE_KEY=hello\n";
+    let parsed: Vec<(&str, &str)> = dotenv_assignments(raw).collect();
+    assert_eq!(parsed, vec![("SAFE_KEY", "hello")]);
+    assert!(startup_only_on("HERMES_MANAGED_DIR", false));
+    assert!(startup_only_on("hermes_managed_dir", true));
+}
+
 #[test]
 fn apply_env_overrides_ignores_empty_provider_keys() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
