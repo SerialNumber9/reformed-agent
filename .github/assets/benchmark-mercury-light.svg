@@ -3,7 +3,7 @@
 <desc id="desc">Comparison of Reformed Agent v0.25.3-main.8071 against Mercury v0.5.0 and v0.5.0-main.2811 on Ubuntu 24.04.5 x86_64: Reformed Agent leads all 26 scored metrics across footprint, shared libraries, CLI start-up, gateway start-up and memory.</desc>
 <rect x="1" y="1" width="1198" height="770" rx="18" fill="#E5E4E2" stroke="#66023C" stroke-width="2"/>
 <rect x="32" y="28" width="5" height="46" rx="2.5" fill="#990024"/>
-<text x="48" y="48" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="700">Reformed Agent vs Mercury — 29 December 2026</text>
+<text x="48" y="48" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="700">Reformed Agent vs Mercury (29 December 2026)</text>
 <text x="48" y="70" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12.5">v0.25.3-main.8071 (fb16834c)  ·  Ubuntu 24.04.5 LTS x86_64  ·  4 vCPU  ·  16 GiB RAM</text>
 <rect x="962" y="33" width="206" height="36" rx="18" fill="#0F4B32" stroke="#000000" stroke-width="1.4"/>
 <text x="1065" y="55.5" text-anchor="middle" fill="#E5E4E2" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12.5" font-weight="700" letter-spacing="0.5">26 / 26 SCORED WINS</text>
