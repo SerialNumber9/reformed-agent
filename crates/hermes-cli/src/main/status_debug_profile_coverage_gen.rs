@@ -442,13 +442,21 @@ async fn settings_that_do_not_load_stop_only_a_profile_that_needs_them() {
     let v = load_profile_yaml(&pdir(tmp.path()).join("copy.yaml")).unwrap();
     assert_eq!(v["model"].as_str(), Some("openai:fixture"));
 
-    let args = ProfileArgs {
-        name: s("fresh"),
-        ..Default::default()
-    };
-    let m = config_err(profile(tmp.path(), "create", args).await);
-    assert!(m.contains("max_turns"), "{m}");
-    assert!(!pdir(tmp.path()).join("fresh.yaml").exists());
+    std::fs::remove_file(tmp.path().join("config.yaml")).unwrap();
+    for (file, settings) in [
+        ("config.yaml", "max_turns: 0\n"),
+        ("gateway.json", r#"{"max_turns": 0}"#),
+    ] {
+        std::fs::write(tmp.path().join(file), settings).unwrap();
+        let args = ProfileArgs {
+            name: s("fresh"),
+            ..Default::default()
+        };
+        let m = config_err(profile(tmp.path(), "create", args).await);
+        assert!(m.contains("max_turns"), "{file}: {m}");
+        assert!(!pdir(tmp.path()).join("fresh.yaml").exists());
+        std::fs::remove_file(tmp.path().join(file)).unwrap();
+    }
 }
 
 #[tokio::test]
