@@ -421,6 +421,7 @@ pub(super) fn detect_windows_floor(
 /// Evaluates V1-1B unattended ship-code guard (runs even when host guards are bypassed).
 pub(super) fn evaluate_unattended_ship_code(
     command: &str,
+    posix: bool,
     authority: Option<&ExecutionAuthority>,
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
@@ -429,7 +430,7 @@ pub(super) fn evaluate_unattended_ship_code(
     if !unattended {
         return None;
     }
-    let (target, desc) = detect_ship_code_command(command)?;
+    let (target, desc) = detect_ship_code(command, posix)?;
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
@@ -453,6 +454,7 @@ pub(super) fn evaluate_unattended_ship_code(
 /// Evaluates V1-1B unattended Windows approval floor before bypasses.
 pub(super) fn evaluate_unattended_windows_floor(
     command: &str,
+    posix: bool,
     authority: Option<&ExecutionAuthority>,
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
@@ -461,7 +463,7 @@ pub(super) fn evaluate_unattended_windows_floor(
     if !unattended {
         return None;
     }
-    let (target, desc) = detect_windows_dangerous_command(command)?;
+    let (target, desc) = detect_windows_floor(command, posix)?;
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,

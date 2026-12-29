@@ -203,11 +203,11 @@ fn stdin_as_judged_keeps_readable_shell_as_shell() {
     assert_eq!(shell_readings("echo hi"), (true, false));
     assert!(matches!(
         stdin_as_judged(StdinUse::MaybeShell, "echo hi").first(),
-        Some(Judged::Shell(_))
+        Some(Judged::MaybeShell(_))
     ));
     assert!(matches!(
         stdin_as_judged(StdinUse::WindowsShell, "echo hi").first(),
-        Some(Judged::Shell(_))
+        Some(Judged::MaybeShell(_))
     ));
 }
 
@@ -442,6 +442,37 @@ fn judge_handles_denied_override_and_retired_generation() {
         let err = retired_gate.decide(&gated).unwrap_err();
         assert!(err.to_string().contains("ended"), "{err}");
         clear("gate:retired");
+    });
+}
+
+#[test]
+fn an_unattended_job_may_post_prose_that_names_a_command() {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionOrigin, NetworkPolicy, PrincipalId,
+        PrincipalKind, ProfileId,
+    };
+    let cron = ExecutionAuthority::new(
+        ExecutionOrigin::Cron,
+        PrincipalId::opaque(PrincipalKind::Cron, "prose-fixture"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+    );
+    without_approval_env(|| {
+        for (command, stdin, expected) in [
+            (
+                "gh pr comment 1 --body-file - --repo \"$R\"",
+                "Use `git push` now",
+                ApprovalDecision::Approved,
+            ),
+            ("./import $X", "git push", ApprovalDecision::Denied),
+            ("bash", "echo `git push`", ApprovalDecision::Denied),
+        ] {
+            let gated = GatedText::terminal(command, &json!({"stdin_data": stdin})).unwrap();
+            let decision = CommandGate::default().judge(&gated, false, &cron);
+            assert_eq!(decision, expected, "{command}: {stdin}");
+        }
     });
 }
 

@@ -918,14 +918,6 @@ fn environment_bypasses_host_guards(environment: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(environment))
 }
 
-/// Whether recoverable dangers run without a question.
-fn bypasses_questions(
-    yolo_mode: bool,
-    authority: &hermes_core::authority::ExecutionAuthority,
-) -> bool {
-    (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve()
-}
-
 fn delete_without_where(command: &str) -> bool {
     DELETE_FROM.is_match(command) && !command.to_ascii_lowercase().contains(" where ")
 }
@@ -934,8 +926,6 @@ fn is_fork_bomb(command: &str) -> bool {
     let compact: String = command.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.contains(":(){:|:&};:")
 }
-
-const SUDO_PASSWORD: &str = "sudo stdin/askpass requires an explicit configured password";
 
 /// Checks the raw command, then each simple command it runs: behind wrappers,
 /// in a shell's `-c` code and with quoted option words as the shell passes them.
@@ -946,8 +936,13 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
         pipe_shell::command_lines::command_lines(command).map_or_else(Some, |read| {
             read.lines
                 .iter()
-                .find_map(|line| hardline_text_reason(line, true, &HARDLINE_STOP_SYSTEM_LINE))
-                .or_else(|| (read.sudo_password && !sudo).then_some(SUDO_PASSWORD))
+                .enumerate()
+                .find_map(|(at, line)| {
+                    // In a script `-a` and `-s` are mostly options of the program that sudo
+                    // starts (`sudo usermod -aG docker me`), and every sudo asks.
+                    let sudo = sudo || read.heredoc.contains(&at);
+                    hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE)
+                })
                 .or_else(|| {
                     read.commands
                         .iter()
@@ -999,7 +994,7 @@ fn hardline_text_reason(
         return Some("host shutdown/reboot/halt");
     }
     if !sudo_password_configured && SUDO_STDIN_GUARD.is_match(&normalized) {
-        return Some(SUDO_PASSWORD);
+        return Some("sudo stdin/askpass requires an explicit configured password");
     }
     None
 }
@@ -1157,6 +1152,7 @@ pub fn check_all_command_guards_with_authority(
     // containerised/remote backends do not prevent external repo/registry mutations.
     if let Some(blocked) = authority_guards::evaluate_unattended_ship_code(
         command,
+        true,
         context.authority.as_ref(),
         context.cron_session,
         decision_sink,
@@ -1178,6 +1174,7 @@ pub fn check_all_command_guards_with_authority(
 
     if let Some(blocked) = authority_guards::evaluate_unattended_windows_floor(
         command,
+        true,
         context.authority.as_ref(),
         context.cron_session,
         decision_sink,
@@ -1603,7 +1600,7 @@ impl ApprovalManager {
         if authority_guards::detect_windows_dangerous_command(command).is_some() {
             return ApprovalDecision::RequiresConfirmation;
         }
-        self.evaluate_confirmation_patterns(command, true)
+        self.evaluate_confirmation_patterns(command)
     }
 
     fn matches_denied_patterns(&self, command: &str) -> bool {
@@ -1625,13 +1622,12 @@ impl ApprovalManager {
             })
     }
 
-    /// `ask_unclear`: ask too when the lines read may not show every command.
-    fn evaluate_confirmation_patterns(&self, command: &str, ask_unclear: bool) -> ApprovalDecision {
+    fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
         let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
         if pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || (ask_unclear && read.ask.is_some())
+            || read.ask.is_some()
             || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
             || read
                 .partial
@@ -1673,10 +1669,26 @@ impl ApprovalManager {
         sudo_password_configured: bool,
         authority: &hermes_core::authority::ExecutionAuthority,
     ) -> ApprovalDecision {
+        let sudo = sudo_password_configured;
+        self.check_text(command, environment, yolo_mode, sudo, authority, true)
+    }
+
+    /// As [`Self::check_approval_with_authority`]. Text that may be prose is not `posix`, as
+    /// its backticks and brackets then run nothing (``Use `git push` now``).
+    pub(crate) fn check_text(
+        &self,
+        command: &str,
+        environment: &str,
+        yolo_mode: bool,
+        sudo_password_configured: bool,
+        authority: &hermes_core::authority::ExecutionAuthority,
+        posix: bool,
+    ) -> ApprovalDecision {
         let cron_session = authority.origin() == hermes_core::authority::ExecutionOrigin::Cron;
         let sink = self.decision_sink.as_deref();
         if authority_guards::evaluate_unattended_ship_code(
             command,
+            posix,
             Some(authority),
             cron_session,
             sink,
@@ -1696,6 +1708,7 @@ impl ApprovalManager {
 
         if authority_guards::evaluate_unattended_windows_floor(
             command,
+            posix,
             Some(authority),
             cron_session,
             sink,
@@ -1710,8 +1723,10 @@ impl ApprovalManager {
             return ApprovalDecision::Denied;
         }
 
-        let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        if bypasses_questions(yolo_mode, authority) && windows_floor_hit.is_none() {
+        let windows_floor_hit = authority_guards::detect_windows_floor(command, posix);
+        let bypass =
+            (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve();
+        if bypass && windows_floor_hit.is_none() {
             if authority_guards::record_protected_approval(
                 Some(authority),
                 sink,
@@ -1731,7 +1746,7 @@ impl ApprovalManager {
             return ApprovalDecision::RequiresConfirmation;
         }
 
-        self.evaluate_confirmation_patterns(command, true)
+        self.evaluate_confirmation_patterns(command)
     }
 
     /// As [`Self::check_approval_with_authority`], for text that need not read as shell: each line
@@ -1770,6 +1785,7 @@ impl ApprovalManager {
                 if ship_code.is_some() {
                     authority_guards::evaluate_unattended_ship_code(
                         line,
+                        false,
                         Some(authority),
                         cron,
                         sink,
@@ -1777,6 +1793,7 @@ impl ApprovalManager {
                 } else {
                     authority_guards::evaluate_unattended_windows_floor(
                         line,
+                        false,
                         Some(authority),
                         cron,
                         sink,

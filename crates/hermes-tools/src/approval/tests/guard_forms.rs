@@ -146,6 +146,7 @@ fn a_program_behind_a_wrapper_is_found_however_its_path_or_the_value_is_written(
             r"timeout 5 a\rm '-rf' /",
             "bash -c \"timeout $T rm '-rf' /\"",
             "FOO=1 sh -c \"nice -n $N rm '-rf' /home\"",
+            r"(r\m -rf /home'/me')",
         ],
         ApprovalDecision::Denied,
     );
@@ -160,32 +161,27 @@ fn a_program_behind_a_wrapper_is_found_however_its_path_or_the_value_is_written(
 }
 
 #[test]
-fn only_the_options_of_sudo_itself_may_ask_for_a_password() {
-    let line = |command: &str| format!("bash <<'EOF'\n{command}\nEOF");
-    for command in [
-        "sudo usermod -aG docker me",
-        "sudo -u root ls -la",
-        "sudo -H --user root -p 'a b' ls -la",
-        "sudo A=1 ls -la",
-        "sudo -n -- ls -la",
-        "sudo bash -s x",
-    ] {
-        assert_decision(&[&line(command)], ApprovalDecision::RequiresConfirmation);
-    }
-    for command in [
-        "sudo -S id",
-        "sudo '-S' id",
-        "sudo -kS id",
-        "sudo -u root -S id",
-        "sudo --user root -p 'a b' --stdin id",
-        "sudo A='b c' -A id",
-        "sudo $X --askpass id",
-        "sudo sudo '-S' id",
-        "sudo -p 'a;b' --std id",
-        "sudo $(printf -- -S) id",
-    ] {
-        assert_decision(&[&line(command)], ApprovalDecision::Denied);
-    }
+fn a_sudo_that_reads_a_password_is_refused_outside_here_documents() {
+    assert_decision(
+        &[
+            "bash <<'EOF'\nsudo usermod -aG docker me\nEOF",
+            "bash <<'EOF'\nsudo -S id\nEOF",
+            "for i in 1 2; do sudo \"$NGINX\" -s reload; done",
+            "if true; then sudo -upostgres psql; fi",
+        ],
+        ApprovalDecision::RequiresConfirmation,
+    );
+    assert_decision(
+        &[
+            "id\n'sudo' -S id",
+            "bash <<'EOF'\nid\nEOF\n(sudo 'A=1' -S id)",
+            "bash -c 'sudo --login -u root -S id'",
+            "(sudo-rs -S id)",
+            "(sudo $(echo --stdin) id)",
+            "(sudo chroot /x sudo -S id)",
+        ],
+        ApprovalDecision::Denied,
+    );
 }
 
 #[test]

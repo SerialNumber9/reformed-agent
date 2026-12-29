@@ -45,14 +45,15 @@ mod env_split;
 mod render;
 mod wrappers;
 
+use std::collections::{BTreeSet, HashSet};
+
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
 pub(in crate::approval) use render::git_subcommand_at;
 use render::{dequoted, line};
 pub(in crate::approval) use wrappers::shell_code;
 use wrappers::{
-    first_non_reserved, fish_code, is_value_wrapper, may_name_command, program, sudo_asks_password,
-    ProgramResult,
+    first_non_reserved, fish_code, is_value_wrapper, may_name_command, program, ProgramResult,
 };
 
 const TOO_DEEP: &str = "shell code nested too deep to check";
@@ -227,8 +228,8 @@ pub(in crate::approval) struct Lines {
     pub partial: Vec<usize>,
     /// The words of each simple command, from its program on.
     pub commands: Vec<Vec<Arg>>,
-    /// A sudo has an option of its own that reads a password or starts a shell.
-    pub sudo_password: bool,
+    /// Which `lines` a shell reads from a here-document.
+    pub heredoc: HashSet<usize>,
     pub ask: Option<&'static str>,
 }
 
@@ -292,7 +293,9 @@ fn read(
                         reader.out.ask.get_or_insert(COMPUTED);
                     }
                     let asks_unread = std::mem::replace(&mut reader.asks_unread, true);
+                    let first = reader.out.lines.len();
                     reader.read_carrier(&text[*start..*end], is_fish)?;
+                    reader.out.heredoc.extend(first..reader.out.lines.len());
                     reader.asks_unread = asks_unread;
                 }
             }
@@ -479,7 +482,6 @@ impl Reader<'_> {
         }
         let mut commands = Vec::new();
         let result = program(self.text, words, &mut commands);
-        self.out.sudo_password |= sudo_asks_password(self.text, words, &commands);
         let value_wrapper = commands
             .iter()
             .copied()
@@ -487,19 +489,9 @@ impl Reader<'_> {
         if value_wrapper.is_some_and(|at| expands(&words[commands[0]..=at])) {
             self.unread(EXPANDED)?;
         }
-        if let Some(at) = value_wrapper {
-            // Its value may be missing, so that the program passes for it (`timeout $T rm`),
-            // and only its backslashes show `.\format` to be a path: the words after it
-            // are read as arguments too.
-            let known = &commands[..commands.partition_point(|&command| command <= at)];
-            for from in [0, at] {
-                let line = line(self.text, words, from, known, &(0..0));
-                self.out.lines.push(line);
-            }
-        }
         let asks_unread = self.asks_unread;
         self.asks_unread |= value_wrapper.is_some();
-        let read = self.add_program(words, heredocs, &commands, result);
+        let read = self.add_program(words, heredocs, &commands, value_wrapper, result);
         self.asks_unread = asks_unread;
         read
     }
@@ -510,6 +502,7 @@ impl Reader<'_> {
         words: &[&Word],
         heredocs: &[usize],
         commands: &[usize],
+        value_wrapper: Option<usize>,
         result: Result<ProgramResult, &'static str>,
     ) -> Result<(), &'static str> {
         let result = result.or_else(|reason| {
@@ -528,8 +521,20 @@ impl Reader<'_> {
             self.out.ask.get_or_insert(COMPUTED);
         }
         let dequoted = dequoted(words, result.start);
-        let line = |from| line(self.text, words, from, commands, &dequoted);
-        self.out.lines.push(line(0));
+        let as_passed = |from| line(self.text, words, from, commands, &dequoted);
+        self.out.lines.push(as_passed(0));
+        // The words are also read with their quotes and as arguments of a value wrapper. Its
+        // value may be missing, so that the program passes for it (`timeout $T rm`), only its
+        // backslashes show `.\format` to be a path, and a pattern may take a quote for the end
+        // of a word (`rm -rf /home'/u'`).
+        let quoted = value_wrapper.is_some() || !dequoted.is_empty();
+        if let Some(at) = value_wrapper.or(result.start).filter(|_| quoted) {
+            let known = &commands[..commands.partition_point(|&command| command <= at)];
+            for from in BTreeSet::from([0, at]) {
+                let line = line(self.text, words, from, known, &(0..0));
+                self.out.lines.push(line);
+            }
+        }
         for code in &result.carrier {
             self.read_carrier(code, false)?;
         }
@@ -537,7 +542,7 @@ impl Reader<'_> {
             return Ok(());
         };
         if at > 0 {
-            self.out.lines.push(line(at));
+            self.out.lines.push(as_passed(at));
         }
         let args = words[at..].iter().map(|word| Arg::new(self.text, word));
         self.out.commands.push(args.collect());

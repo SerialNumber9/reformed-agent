@@ -144,6 +144,8 @@ fn with_stdin(command: &str, stdin: &str) -> String {
 enum Judged {
     /// Shell code; what cannot be read as that is refused.
     Shell(String),
+    /// As `Shell`, but perhaps PowerShell, `cmd` or prose.
+    MaybeShell(String),
     /// Lines that `cmd` or PowerShell may run as commands.
     Commands(String),
     /// The source of a program, or input to one that may run commands from it.
@@ -167,7 +169,7 @@ fn stdin_as_judged(input_use: StdinUse, stdin: &str) -> Vec<Judged> {
             } else {
                 Judged::Source
             };
-            let shell = whole.then(|| Judged::Shell(stdin.clone()));
+            let shell = whole.then(|| Judged::MaybeShell(stdin.clone()));
             let by_line = lines.then(|| by_line(stdin));
             shell
                 .into_iter()
@@ -270,13 +272,12 @@ impl CommandGate {
         for judged in &text.judged {
             let approval = &self.approval;
             let decision = match judged {
-                Judged::Shell(command) => approval.check_approval_with_authority(
-                    command,
-                    "local",
-                    yolo,
-                    sudo_password,
-                    authority,
-                ),
+                Judged::Shell(command) => {
+                    approval.check_text(command, "local", yolo, sudo_password, authority, true)
+                }
+                Judged::MaybeShell(text) => {
+                    approval.check_text(text, "local", yolo, sudo_password, authority, false)
+                }
                 Judged::Commands(text) => {
                     approval.check_lines_with_authority(text, true, sudo_password, authority)
                 }
