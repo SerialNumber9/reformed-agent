@@ -274,7 +274,10 @@ impl ToolHandler for CronjobHandler {
 
         tool_schema(
             "cronjob",
-            "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks.",
+            "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks. \
+             A result is saved with its job and not sent. To have it sent, the user runs \
+             `reformed cron edit <id> --deliver <destination>`, such as `telegram:<chat id>`, or \
+             `inbox` to read it with `reformed cron inbox`.",
             JsonSchema::object(props, vec!["action".into()]),
         )
     }

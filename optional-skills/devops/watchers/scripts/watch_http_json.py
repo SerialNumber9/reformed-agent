@@ -6,11 +6,11 @@
 
 Usage (via cron with --no-agent):
 
-    hermes cron create api-events \\
-      --schedule "*/1 * * * *" --no-agent \\
-      --script "$HERMES_HOME/skills/devops/watchers/scripts/watch_http_json.py" \\
-      --script-args "--name api --url https://api.example.com/events \\
-                     --id-field event_id --items-path data.events"
+    reformed cron create --name api-events \\
+      --schedule "*/1 * * * *" --no-agent --deliver telegram:CHAT_ID \\
+      --script "python3 $HERMES_HOME/skills/devops/watchers/scripts/watch_http_json.py \\
+                --name api --url https://api.example.com/events \\
+                --id-field event_id --items-path data.events"
 
 The response can be:
   - a top-level JSON list (default), or
