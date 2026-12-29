@@ -213,3 +213,48 @@ async fn refusal_after_a_large_body_is_read_in_full() {
     let response = send(&runtime, "POST /v1/chat/completions", FOREIGN_ORIGIN, &body).await;
     assert_refused(&response, "Origin");
 }
+
+#[test]
+fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
+    assert_eq!(
+        refused_header("GET / HTTP/1.1\r\nHost: localhost:8090\r\nHost: evil.example:8090"),
+        Some("Host")
+    );
+    assert_eq!(
+        refused_header(
+            "POST / HTTP/1.1\r\nHost: localhost:8090\r\nOrigin: http://localhost:3000\r\nOrigin: https://evil.example"
+        ),
+        Some("Origin")
+    );
+    for bad_host in [
+        "user@localhost:8090",
+        "localhost:",
+        "localhost:0",
+        "localhost:8090/path",
+        "http://localhost:8090",
+    ] {
+        let head = format!("GET / HTTP/1.1\r\nHost: {bad_host}");
+        assert_eq!(refused_header(&head), Some("Host"), "{bad_host:?}");
+    }
+    for bad_origin in [
+        "http://user@localhost:3000",
+        "http://localhost:3000/",
+        "http://localhost:3000/path",
+        "http://localhost:3000?x=1",
+        "http://localhost:3000#frag",
+        "http://localhost:",
+        "http://localhost:0",
+    ] {
+        let head = format!("POST / HTTP/1.1\r\nHost: localhost:8090\r\nOrigin: {bad_origin}");
+        assert_eq!(refused_header(&head), Some("Origin"), "{bad_origin:?}");
+    }
+}
+
+#[tokio::test]
+async fn blank_auth_token_does_not_accept_empty_bearer_or_bypass_origin_guard() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let runtime = peer_test_runtime(dir.path(), Some("   "));
+    let headers = format!("{FOREIGN_ORIGIN}Authorization: Bearer \r\n");
+    let response = send(&runtime, "GET /health", &headers, "").await;
+    assert_refused(&response, "Origin");
+}

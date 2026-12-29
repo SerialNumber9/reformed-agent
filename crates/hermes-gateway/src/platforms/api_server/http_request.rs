@@ -60,6 +60,9 @@ enum HeadReadOutcome {
 }
 
 fn is_valid_bearer_auth(auth_header: Option<&str>, expected: &str) -> bool {
+    if expected.trim().is_empty() {
+        return false;
+    }
     auth_header
         .and_then(|v| v.strip_prefix("Bearer "))
         .is_some_and(|t| {

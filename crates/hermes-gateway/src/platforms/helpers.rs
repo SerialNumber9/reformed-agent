@@ -14,7 +14,12 @@ mod media_markers;
 
 /// Write downloaded remote image bytes to a unique temporary file under `dir`,
 /// preserving the extension from `file_name` (defaulting to `png`).
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 pub(crate) async fn write_temp_image_file_in(
     dir: &std::path::Path,
     prefix: &str,
@@ -30,7 +35,12 @@ pub(crate) async fn write_temp_image_file_in(
     Ok(temp_path)
 }
 
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 async fn write_temp_image_file_at(
     temp_path: &std::path::Path,
     bytes: &[u8],
@@ -53,7 +63,12 @@ async fn write_temp_image_file_at(
     finish_temp_image_write(temp_path, write_res).await
 }
 
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 async fn finish_temp_image_write(
     temp_path: &std::path::Path,
     write_res: std::io::Result<()>,
@@ -69,13 +84,65 @@ async fn finish_temp_image_write(
 
 /// Write downloaded remote image bytes to a unique temporary file in the system
 /// temp directory.
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 pub(crate) async fn write_temp_image_file(
     prefix: &str,
     file_name: &str,
     bytes: &[u8],
 ) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
     write_temp_image_file_in(&std::env::temp_dir(), prefix, file_name, bytes).await
+}
+
+/// Constant-time byte slice equality check for shared tokens and MAC hex digests.
+#[cfg(any(feature = "wecom-callback", feature = "feishu", test))]
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Decode a `file://` image path and enforce gateway media-delivery safety rules
+/// (rejecting missing files, symlinks to protected paths, credentials, and denied prefixes).
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "qqbot",
+    feature = "signal",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    test
+))]
+pub(crate) fn validate_file_image_url(
+    path_after_scheme: &str,
+) -> Result<String, hermes_core::errors::GatewayError> {
+    let decoded_path = urlencoding::decode(path_after_scheme)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| path_after_scheme.to_string());
+    if let Some(validated) = crate::media::validate_media_delivery_path(&decoded_path) {
+        return Ok(validated.to_string_lossy().into_owned());
+    }
+    let candidate = std::path::Path::new(&decoded_path);
+    if !hermes_tools::credential_guard::is_protected_file(candidate)
+        && std::fs::symlink_metadata(candidate)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to read file '{decoded_path}': file not found"
+        )));
+    }
+    Err(hermes_core::errors::GatewayError::SendFailed(format!(
+        "Blocked local media file delivery: {decoded_path}"
+    )))
 }
 
 /// Image reference extracted from generated markdown / HTML.

@@ -13,13 +13,67 @@ use std::net::IpAddr;
 use url::{Host, Url};
 
 use super::peer_owner::ip_is_network_accessible;
-use super::request_header_value;
+
+fn header_values<'a>(headers: &'a str, name: &str) -> Vec<&'a str> {
+    headers
+        .lines()
+        .filter_map(|line| {
+            let (header_name, value) = line.split_once(':')?;
+            header_name
+                .trim()
+                .eq_ignore_ascii_case(name)
+                .then_some(value.trim())
+        })
+        .collect()
+}
+
+fn has_valid_authority_syntax(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+        || raw.contains(['@', '?', '#', '\\'])
+    {
+        return false;
+    }
+    // Reject trailing colon without port (e.g. `localhost:`) or port 0 (`localhost:0`).
+    let authority = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    if authority.contains('/') {
+        return false;
+    }
+    let port_part = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket
+            .split_once(']')
+            .and_then(|(_, rest)| rest.strip_prefix(':'))
+    } else {
+        authority.rsplit_once(':').map(|(_, p)| p)
+    };
+    if let Some(port) = port_part {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if port.parse::<u16>().ok().filter(|&p| p != 0).is_none() {
+            return false;
+        }
+    }
+    true
+}
 
 fn is_loopback_url(raw: &str) -> bool {
+    if !has_valid_authority_syntax(raw) {
+        return false;
+    }
     let Ok(url) = Url::parse(raw) else {
         return false;
     };
     if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || url.port() == Some(0)
+    {
         return false;
     }
     url.host().is_some_and(|host| match host {
@@ -31,14 +85,23 @@ fn is_loopback_url(raw: &str) -> bool {
 
 /// Returns the name of the header that makes a tokenless request unacceptable.
 pub(super) fn refused_header(headers: &str) -> Option<&'static str> {
-    if request_header_value(headers, "Host")
-        .is_some_and(|host| !is_loopback_url(&format!("http://{host}")))
+    let hosts = header_values(headers, "Host");
+    if hosts.len() > 1
+        || hosts
+            .first()
+            .is_some_and(|host| host.contains("://") || !is_loopback_url(&format!("http://{host}")))
     {
         return Some("Host");
     }
-    request_header_value(headers, "Origin")
-        .is_some_and(|origin| !is_loopback_url(origin))
-        .then_some("Origin")
+    let origins = header_values(headers, "Origin");
+    if origins.len() > 1
+        || origins
+            .first()
+            .is_some_and(|origin| !is_loopback_url(origin))
+    {
+        return Some("Origin");
+    }
+    None
 }
 
 /// Explains a refusal without repeating the value that the client sent.

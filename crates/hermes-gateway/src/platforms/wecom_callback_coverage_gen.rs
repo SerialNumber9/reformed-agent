@@ -8,7 +8,25 @@ use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{body_json, body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const TS: &str = "1700000000";
+fn fresh_ts() -> &'static str {
+    static TS_VAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TS_VAL.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_else(|_| "1700000000".to_string())
+    })
+}
+
+struct ProcessTimestamp;
+
+impl std::fmt::Display for ProcessTimestamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(fresh_ts())
+    }
+}
+
+const TS: ProcessTimestamp = ProcessTimestamp;
 const PATH: &str = "/wecom/callback";
 
 type Inbound = Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>>;
@@ -104,7 +122,7 @@ fn encrypt_xml(seed: u8, xml: &str, receive_id: &str) -> String {
 }
 
 fn sign(app: &WeComCallbackApp, enc: &str) -> String {
-    WeComCallbackAdapter::sha1_signature(&app.token, TS, nonce(), enc)
+    WeComCallbackAdapter::sha1_signature(&app.token, fresh_ts(), nonce(), enc)
 }
 
 fn err_text<T>(r: Result<T, GatewayError>) -> String {
@@ -115,7 +133,7 @@ fn decrypt_err(app: &WeComCallbackApp, enc: &str) -> String {
     err_text(WeComCallbackAdapter::decrypt_xml(
         app,
         &sign(app, enc),
-        TS,
+        fresh_ts(),
         nonce(),
         enc,
     ))
@@ -317,8 +335,8 @@ fn decrypt_xml_roundtrip_succeeds() {
     let app = make_app("a", "ww_test", 3);
     let xml = "<xml><Content>hi</Content></xml>";
     let enc = encrypt_xml(3, xml, "ww_test");
-    let out =
-        WeComCallbackAdapter::decrypt_xml(&app, &sign(&app, &enc), TS, nonce(), &enc).unwrap();
+    let out = WeComCallbackAdapter::decrypt_xml(&app, &sign(&app, &enc), fresh_ts(), nonce(), &enc)
+        .unwrap();
     assert_eq!(out, xml);
 }
 

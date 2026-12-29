@@ -32,6 +32,9 @@ use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 const DEDUP_TTL_SECS: u64 = 300;
+const WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS: i64 = 300;
+const WECOM_CALLBACK_MAX_SEEN_ENTRIES: usize = 10_000;
+const WECOM_CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WECOM_CALLBACK_MAX_BODY_BYTES: usize = 64 * 1024;
 const WECOM_CALLBACK_HEADER_BUDGET_BYTES: usize = 8 * 1024;
 const WECOM_CALLBACK_READ_BUFFER_BYTES: usize =
@@ -261,7 +264,7 @@ impl WeComCallbackAdapter {
         encrypt_b64: &str,
     ) -> Result<String, GatewayError> {
         let expected = Self::sha1_signature(&app.token, timestamp, nonce, encrypt_b64);
-        if expected != msg_signature {
+        if !super::helpers::constant_time_eq(expected.as_bytes(), msg_signature.as_bytes()) {
             return Err(GatewayError::Platform("wecom signature mismatch".into()));
         }
         let key = base64::engine::general_purpose::STANDARD
@@ -306,7 +309,7 @@ impl WeComCallbackAdapter {
             .map_err(|e| GatewayError::Platform(format!("xml utf8 decode failed: {e}")))?;
         let receive_id = String::from_utf8(content[4 + xml_len..].to_vec())
             .map_err(|e| GatewayError::Platform(format!("receive_id decode failed: {e}")))?;
-        if receive_id != app.corp_id {
+        if !super::helpers::constant_time_eq(receive_id.as_bytes(), app.corp_id.as_bytes()) {
             return Err(GatewayError::Platform("wecom receive_id mismatch".into()));
         }
         Ok(xml)
@@ -598,10 +601,8 @@ impl PlatformAdapter for WeComCallbackAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            return self.send_file(chat_id, &decoded_path, caption).await;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            return self.send_file(chat_id, &validated_path, caption).await;
         }
 
         let downloaded = download_media_url(&self.base, image_url).await;
@@ -661,6 +662,79 @@ impl PlatformAdapter for WeComCallbackAdapter {
     }
 }
 
+fn callback_timestamp_is_fresh(timestamp: &str, now_secs: i64) -> bool {
+    let Ok(ts) = timestamp.trim().parse::<i64>() else {
+        return false;
+    };
+    now_secs.abs_diff(ts) <= WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS as u64
+}
+
+async fn read_callback_http_request(
+    reader: &mut tokio::net::tcp::OwnedReadHalf,
+) -> Result<Option<(Vec<u8>, bool)>, Box<dyn std::error::Error + Send + Sync>> {
+    use tokio::io::AsyncReadExt;
+
+    let deadline = tokio::time::Instant::now() + WECOM_CALLBACK_READ_TIMEOUT;
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut expected_total: Option<usize> = None;
+
+    loop {
+        if let Some(total) = expected_total {
+            if buf.len() >= total {
+                return Ok(Some((buf, false)));
+            }
+        }
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                if buf.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some((buf, false)));
+            }
+        };
+        if read == 0 {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some((buf, false)));
+        }
+        let remaining = WECOM_CALLBACK_READ_BUFFER_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            return Ok(Some((buf, true)));
+        }
+        let take = read.min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if read > remaining {
+            return Ok(Some((buf, true)));
+        }
+
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                if end > WECOM_CALLBACK_HEADER_BUDGET_BYTES {
+                    return Ok(Some((buf, true)));
+                }
+                header_end = Some(end);
+                let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                if let Some(cl) = http_content_length(&headers_str) {
+                    if cl > WECOM_CALLBACK_MAX_BODY_BYTES {
+                        return Ok(Some((buf, true)));
+                    }
+                    expected_total = Some(end + cl);
+                } else {
+                    expected_total = Some(end);
+                }
+            } else if buf.len() > WECOM_CALLBACK_HEADER_BUDGET_BYTES {
+                return Ok(Some((buf, true)));
+            }
+        }
+    }
+}
+
 async fn handle_callback_request(
     stream: tokio::net::TcpStream,
     _peer: SocketAddr,
@@ -669,13 +743,12 @@ async fn handle_callback_request(
     inbound_tx: Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>>,
     seen: Arc<RwLock<HashMap<String, Instant>>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut buf = vec![0u8; WECOM_CALLBACK_READ_BUFFER_BYTES];
+    use tokio::io::AsyncWriteExt;
     let (mut reader, mut writer) = stream.into_split();
-    let n = reader.read(&mut buf).await?;
-    if n == 0 {
+    let Some((buf, too_large)) = read_callback_http_request(&mut reader).await? else {
         return Ok(());
-    }
+    };
+    let n = buf.len();
     let req = String::from_utf8_lossy(&buf[..n]);
     let line = req.lines().next().unwrap_or("");
     let parts: Vec<&str> = line.split_whitespace().collect();
@@ -698,8 +771,18 @@ async fn handle_callback_request(
     let msg_signature = params.get("msg_signature").cloned().unwrap_or_default();
     let timestamp = params.get("timestamp").cloned().unwrap_or_default();
     let nonce = params.get("nonce").cloned().unwrap_or_default();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
 
     if method == "GET" {
+        if !callback_timestamp_is_fresh(&timestamp, now_secs) {
+            writer
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
         let echostr = params.get("echostr").cloned().unwrap_or_default();
         for app in apps {
             if let Ok(xml) =
@@ -728,9 +811,15 @@ async fn handle_callback_request(
     }
 
     let body_start = http_body_start(&buf[..n]);
-    if wecom_callback_body_exceeds_limit(&buf[..n], body_start) {
+    if too_large || wecom_callback_body_exceeds_limit(&buf[..n], body_start) {
         writer
             .write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n")
+            .await?;
+        return Ok(());
+    }
+    if !callback_timestamp_is_fresh(&timestamp, now_secs) {
+        writer
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             .await?;
         return Ok(());
     }
@@ -758,6 +847,12 @@ async fn handle_callback_request(
             s.retain(|_, at| now.duration_since(*at) < Duration::from_secs(DEDUP_TTL_SECS));
             if s.contains_key(&msg_id) {
                 writer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\r\nsuccess").await?;
+                return Ok(());
+            }
+            if s.len() >= WECOM_CALLBACK_MAX_SEEN_ENTRIES {
+                writer
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await?;
                 return Ok(());
             }
             s.insert(msg_id.clone(), now);
@@ -1025,6 +1120,30 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:9998".parse().unwrap();
         log_callback_connection_result(peer, Err(std::io::Error::other("callback boom").into()));
         log_callback_accept_error(&std::io::Error::other("accept boom"));
+    }
+
+    #[test]
+    fn callback_timestamp_freshness_rejects_stale_future_and_non_numeric() {
+        let now = 1_750_000_000;
+        assert!(callback_timestamp_is_fresh("1750000000", now));
+        assert!(callback_timestamp_is_fresh(
+            &(now - WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS).to_string(),
+            now
+        ));
+        assert!(callback_timestamp_is_fresh(
+            &(now + WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS).to_string(),
+            now
+        ));
+        assert!(!callback_timestamp_is_fresh(
+            &(now - WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS - 1).to_string(),
+            now
+        ));
+        assert!(!callback_timestamp_is_fresh(
+            &(now + WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS + 1).to_string(),
+            now
+        ));
+        assert!(!callback_timestamp_is_fresh("", now));
+        assert!(!callback_timestamp_is_fresh("not-a-timestamp", now));
     }
 }
 

@@ -8,8 +8,10 @@
 
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -21,7 +23,7 @@ use hermes_config::paths::{
     SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
 };
 use hermes_core::errors::GatewayError;
-use hermes_tools::tools::url_safety::is_safe_url;
+use hermes_tools::tools::url_safety::{is_safe_url, CheckedFetchPolicy, SafePublicDnsResolver};
 
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
     (".pdf", "application/pdf"),
@@ -441,13 +443,91 @@ pub(crate) fn check_media_url(url: &str) -> Result<(), String> {
     }
 }
 
+const MEDIA_PROXY_ENV_KEYS: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+fn extract_proxy_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let address = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    url::Url::parse(&format!("http://{address}"))
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+}
+
+/// Connect-time DNS-pinning resolver for gateway media downloads.
+///
+/// Validates every resolved IP via [`SafePublicDnsResolver`] right before the
+/// socket connects (eliminating DNS-rebinding TOCTOU between URL validation
+/// and connection), while still allowing explicitly configured HTTP/SOCKS
+/// proxies to resolve to private addresses.
+pub(crate) struct MediaDnsResolver {
+    inner: SafePublicDnsResolver,
+    proxy_hosts: Vec<String>,
+}
+
+impl MediaDnsResolver {
+    pub(crate) fn from_env() -> Self {
+        Self {
+            inner: SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig),
+            proxy_hosts: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_proxy(proxy: &crate::adapter::AdapterProxyConfig) -> Self {
+        let mut proxy_hosts = Vec::new();
+        for candidate in [proxy.http_proxy.as_deref(), proxy.socks_proxy.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(host) = extract_proxy_host(candidate) {
+                proxy_hosts.push(host);
+            }
+        }
+        Self {
+            inner: SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig),
+            proxy_hosts,
+        }
+    }
+
+    fn is_configured_proxy_host(&self, name: &str) -> bool {
+        let lowered = name.to_ascii_lowercase();
+        if self.proxy_hosts.iter().any(|h| h == &lowered) {
+            return true;
+        }
+        MEDIA_PROXY_ENV_KEYS
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .filter_map(|raw| extract_proxy_host(&raw))
+            .any(|host| host == lowered)
+    }
+}
+
+impl Resolve for MediaDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        if !self.is_configured_proxy_host(name.as_str()) {
+            return self.inner.resolve(name);
+        }
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let addrs: Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
 /// Follows a redirect only to a URL that passes the same check as the first
 /// URL, so a public host cannot bounce a download onto an internal one, and
-/// within reqwest's default limit.
-///
-/// shortcut: the check resolves the host on the runtime thread, as the check
-/// of the first URL does, and the client resolves it again when it connects,
-/// so a DNS answer that changes in between (rebinding) is not caught.
+/// within reqwest's default limit. Paired with [`MediaDnsResolver`] on the
+/// client so connect-time DNS rebinding is also blocked.
 pub(crate) fn checked_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if is_safe_url(attempt.url().as_str()) {
@@ -507,6 +587,7 @@ impl MediaCache {
 
         let client = reqwest::Client::builder()
             .redirect(checked_redirects())
+            .dns_resolver(Arc::new(MediaDnsResolver::from_env()))
             .build()
             .map_err(cache_err("Failed to build HTTP client"))?;
 
@@ -1784,6 +1865,28 @@ mod tests {
             .unwrap();
         assert_eq!(removed_err, 0);
         assert_eq!(std::fs::read(unstat).unwrap(), b"x");
+    }
+
+    #[tokio::test]
+    async fn media_dns_resolver_blocks_private_and_metadata_hosts_at_connect_time() {
+        let resolver = MediaDnsResolver::from_env();
+        let localhost_name: Name = "localhost".parse().unwrap();
+        assert!(
+            resolver.resolve(localhost_name).await.is_err(),
+            "connect-time DNS resolver must refuse loopback hostnames"
+        );
+        let metadata_name: Name = "metadata.google.internal".parse().unwrap();
+        assert!(
+            resolver.resolve(metadata_name).await.is_err(),
+            "connect-time DNS resolver must refuse cloud metadata hostnames"
+        );
+
+        let proxied = MediaDnsResolver::with_proxy(&crate::adapter::AdapterProxyConfig {
+            http_proxy: Some("http://localhost:3128".into()),
+            socks_proxy: None,
+        });
+        assert!(proxied.is_configured_proxy_host("localhost"));
+        assert!(!proxied.is_configured_proxy_host("metadata.google.internal"));
     }
 }
 

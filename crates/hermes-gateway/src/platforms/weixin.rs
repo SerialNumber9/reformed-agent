@@ -348,8 +348,18 @@ impl WeChatAdapter {
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
         let client = delivery::client(&base)?;
-        let media =
-            base.build_no_redirect_client_with_timeouts(MAX_MEDIA_TIMEOUT, MAX_MEDIA_TIMEOUT)?;
+        let media = base
+            .proxied_client_builder()?
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(MAX_MEDIA_TIMEOUT)
+            .timeout(MAX_MEDIA_TIMEOUT)
+            .dns_resolver(Arc::new(crate::media::MediaDnsResolver::with_proxy(
+                &config.proxy,
+            )))
+            .build()
+            .map_err(|e| {
+                GatewayError::ConnectionFailed(format!("Failed to build Weixin media client: {e}"))
+            })?;
         let inner = Arc::new(WeixinInner {
             config,
             client,
@@ -490,10 +500,30 @@ impl WeChatAdapter {
                 "weixin CDN HTTP {status}"
             )));
         }
-        let bytes = resp.bytes().await.map_err(|e| {
+        let max_bytes = crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES;
+        if let Some(content_length) = resp.content_length() {
+            if content_length > max_bytes {
+                return Err(GatewayError::ConnectionFailed(format!(
+                    "weixin media Content-Length {content_length} exceeds cap {max_bytes}"
+                )));
+            }
+        }
+        let mut resp = resp;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
             GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
-        })?;
-        Ok(bytes.to_vec())
+        })? {
+            let next_len = bytes.len().checked_add(chunk.len()).ok_or_else(|| {
+                GatewayError::ConnectionFailed("weixin media size overflow".into())
+            })?;
+            if next_len as u64 > max_bytes {
+                return Err(GatewayError::ConnectionFailed(format!(
+                    "weixin media body exceeds cap {max_bytes}"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
 
     async fn download_and_decrypt_media(
@@ -1357,10 +1387,8 @@ impl PlatformAdapter for WeChatAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            return self.send_file(chat_id, &decoded_path, caption).await;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            return self.send_file(chat_id, &validated_path, caption).await;
         }
 
         let downloaded = download_media_url(&self.inner.base, image_url).await;

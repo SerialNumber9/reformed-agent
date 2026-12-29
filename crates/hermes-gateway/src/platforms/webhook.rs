@@ -547,6 +547,12 @@ async fn handle_webhook_request(
             None => write_empty_response(&mut writer, 404).await?,
         }
     } else if method == "GET" && path == format!("{}/outbound", config.path).as_str() {
+        // Outbound polling must carry an empty body so a signed POST webhook
+        // payload can never be replayed against the outbound drain endpoint.
+        if !body_bytes.is_empty() {
+            write_empty_response(&mut writer, 404).await?;
+            return Ok(());
+        }
         // Outbound polling is a Hermes-owned endpoint and always requires timestamped
         // Generic V2 HMAC with the global secret so non-timestamped inbound schemes
         // (GitHub, Linear, GitLab) can poll repeatedly whilst retaining replay protection.
@@ -593,6 +599,23 @@ struct AdmissionRequest<'a> {
     clock: &'a WebhookClock,
 }
 
+/// Generic V2 HMAC signs `timestamp.body` without method or path, so any
+/// endpoints sharing a secret must share one replay scope to prevent
+/// cross-route and cross-endpoint (`POST` -> `GET /outbound`) replays.
+fn generic_v2_replay_scope(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"hermes-generic-v2-scope:");
+    hasher.update(secret.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("__generic__:{hex}")
+}
+
 async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> AdmissionOutcome {
     let store = match req.replay_store {
         Ok(store) => Arc::clone(store),
@@ -606,7 +629,11 @@ async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> Admi
     let body_owned = req.body_bytes.to_vec();
     let secret_owned = req.secret.to_string();
     let profile_owned = req.profile.to_string();
-    let route_owned = req.route_scope.to_string();
+    let route_owned = if scheme == WebhookSignatureScheme::Generic {
+        generic_v2_replay_scope(&secret_owned)
+    } else {
+        req.route_scope.to_string()
+    };
     let custom_id_owned = req.custom_id_header.map(|h| h.to_ascii_lowercase());
     let clock_owned = Arc::clone(req.clock);
 
@@ -2024,8 +2051,14 @@ mod tests {
         adapter.set_inbound_sender(sender).await;
 
         let body = r#"{"payload":{"user":"a","other":"b"}}"#;
-        for (name, _, _, expected_chat) in cases {
-            let request = signed_post(&format!("/webhook/{name}"), "route-secret", body, "");
+        for (idx, (name, _, _, expected_chat)) in cases.into_iter().enumerate() {
+            let request = signed_post_at(
+                &format!("/webhook/{name}"),
+                "route-secret",
+                TEST_NOW + idx as i64,
+                body,
+                "",
+            );
             let reply = request_reply(&adapter, &request).await;
             let (status, answer) = reply.split_once("\r\n\r\n").unwrap();
             let outbound = adapter.drain_outbound().await;
@@ -2274,5 +2307,68 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
         log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
         log_webhook_accept_error(&std::io::Error::other("accept boom"));
+    }
+
+    #[tokio::test]
+    async fn generic_v2_signature_cannot_be_replayed_across_routes_or_into_outbound() {
+        let mut config = config_with_route_secret("127.0.0.1", "route-secret");
+        config.routes.clear();
+        for route_name in ["alpha", "beta"] {
+            config.routes.insert(
+                route_name.into(),
+                WebhookRouteConfig {
+                    secret: None,
+                    signature_scheme: WebhookSignatureScheme::Generic,
+                    ..Default::default()
+                },
+            );
+        }
+        let (_dir, adapter) = make_adapter(config);
+        adapter
+            .send_message("chat-1", "sensitive-outbound", None)
+            .await
+            .unwrap();
+
+        // 1. A signed POST /webhook body cannot be replayed against GET /webhook/outbound
+        //    even before the original POST is delivered.
+        let body = r#"{"chat_id":"c1","text":"hi"}"#;
+        let sig = sign_v2("global-secret", TEST_NOW, body.as_bytes());
+        let get_with_post_body = format!(
+            "GET /webhook/outbound HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {sig}\r\n\r\n{body}",
+            body.len()
+        );
+        let reply = request_reply(&adapter, &get_with_post_body).await;
+        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+        assert_eq!(adapter.outbound_queue.read().await.len(), 1);
+
+        // 2. Delivering the original POST /webhook succeeds once, then replaying the same
+        //    Generic V2 signature to /webhook/alpha or /webhook/beta (sharing global secret) fails.
+        let post_root = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        assert!(request_reply(&adapter, &post_root)
+            .await
+            .starts_with("HTTP/1.1 200 "));
+        let replay_alpha = signed_post_at("/webhook/alpha", "global-secret", TEST_NOW, body, "");
+        assert!(request_reply(&adapter, &replay_alpha)
+            .await
+            .starts_with("HTTP/1.1 404"));
+        let replay_beta = signed_post_at("/webhook/beta", "global-secret", TEST_NOW, body, "");
+        assert!(request_reply(&adapter, &replay_beta)
+            .await
+            .starts_with("HTTP/1.1 404"));
+
+        // 3. An empty-body signature consumed on GET /webhook/outbound cannot be replayed
+        //    across endpoints either.
+        let poll_sig = sign_v2("global-secret", TEST_NOW + 1, b"");
+        let poll_headers = format!(
+            "X-Webhook-Timestamp: {}\r\nX-Webhook-Signature-V2: {poll_sig}\r\n",
+            TEST_NOW + 1
+        );
+        assert!(request_reply(&adapter, &poll(&poll_headers))
+            .await
+            .starts_with("HTTP/1.1 200"));
+        let replay_empty_post = signed_post_at("/webhook", "global-secret", TEST_NOW + 1, "", "");
+        assert!(request_reply(&adapter, &replay_empty_post)
+            .await
+            .starts_with("HTTP/1.1 404"));
     }
 }
