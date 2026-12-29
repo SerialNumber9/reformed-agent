@@ -453,12 +453,14 @@ fn verify_sender_authentication(
 }
 
 const MAX_IMAP_LITERAL_BYTES: usize = 16 << 20;
+const MAX_IMAP_DRAIN_BYTES: usize = 256 << 20;
 const MAX_IMAP_LINE_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ImapResponsePart {
     Line(Vec<u8>),
     Literal(Vec<u8>),
+    OversizedLiteral(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,6 +526,7 @@ fn incoming_message_from_imap_parts(
     let mut auth_headers: Vec<String> = Vec::new();
     let mut body = String::new();
     let mut pending_literal: Option<ImapFetchSection> = None;
+    let mut oversized_literal_bytes: Option<usize> = None;
 
     for part in parts {
         match part {
@@ -551,7 +554,20 @@ fn incoming_message_from_imap_parts(
                 }
                 _ => {}
             },
+            ImapResponsePart::OversizedLiteral(len) => {
+                pending_literal.take();
+                oversized_literal_bytes = Some(*len);
+            }
         }
+    }
+
+    if let Some(len) = oversized_literal_bytes {
+        warn!(
+            message_id = mid,
+            literal_bytes = len,
+            "Skipping IMAP message with oversized literal"
+        );
+        return None;
     }
 
     finalize_imap_message(
@@ -939,6 +955,22 @@ fn read_unseen_imap_messages(
     password: &str,
     auth_policy: &EmailInboundAuthPolicy,
 ) -> Result<Vec<IncomingMessage>, GatewayError> {
+    read_unseen_imap_messages_with_cap(
+        stream,
+        username,
+        password,
+        auth_policy,
+        MAX_IMAP_LITERAL_BYTES,
+    )
+}
+
+fn read_unseen_imap_messages_with_cap(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    username: &str,
+    password: &str,
+    auth_policy: &EmailInboundAuthPolicy,
+    max_literal_bytes: usize,
+) -> Result<Vec<IncomingMessage>, GatewayError> {
     let mut tag = 0u32;
     let mut next_tag = || -> String {
         tag += 1;
@@ -950,10 +982,14 @@ fn read_unseen_imap_messages(
     /// When a protocol line ends with an IMAP literal length `{N}\r\n`, reads
     /// exactly `N` raw bytes as an `ImapResponsePart::Literal` without checking
     /// for the command tag inside literal data, preventing body-tag desync and
-    /// UTF-8 lossy byte-length drift.
+    /// UTF-8 lossy byte-length drift. Literals above `max_literal_bytes` (up to
+    /// `MAX_IMAP_DRAIN_BYTES`) are drained in fixed chunks and reported as
+    /// `OversizedLiteral` so only that message is skipped without desyncing or
+    /// aborting the poll.
     fn read_imap_response(
         stream: &mut impl std::io::Read,
         tag: &str,
+        max_literal_bytes: usize,
     ) -> Result<Vec<ImapResponsePart>, GatewayError> {
         let mut parts = Vec::new();
         let mut buf = Vec::new();
@@ -975,18 +1011,33 @@ fn read_unseen_imap_messages(
                         let done = literal_len.is_none() && line.starts_with(tag_bytes);
                         parts.push(ImapResponsePart::Line(line));
                         if let Some(len) = literal_len {
-                            if len > MAX_IMAP_LITERAL_BYTES {
+                            if len > MAX_IMAP_DRAIN_BYTES {
                                 return Err(GatewayError::Platform(format!(
-                                    "IMAP literal size {len} exceeds cap {MAX_IMAP_LITERAL_BYTES}"
+                                    "IMAP literal size {len} exceeds drain cap {MAX_IMAP_DRAIN_BYTES}"
                                 )));
                             }
-                            let mut lit = vec![0u8; len];
-                            if len > 0 {
-                                stream.read_exact(&mut lit).map_err(|e| {
-                                    GatewayError::Platform(format!("IMAP literal read: {e}"))
-                                })?;
+                            if len > max_literal_bytes {
+                                let mut remaining = len;
+                                let mut discard = [0u8; 8192];
+                                while remaining > 0 {
+                                    let want = remaining.min(discard.len());
+                                    stream.read_exact(&mut discard[..want]).map_err(|e| {
+                                        GatewayError::Platform(format!(
+                                            "IMAP oversized literal drain: {e}"
+                                        ))
+                                    })?;
+                                    remaining -= want;
+                                }
+                                parts.push(ImapResponsePart::OversizedLiteral(len));
+                            } else {
+                                let mut lit = vec![0u8; len];
+                                if len > 0 {
+                                    stream.read_exact(&mut lit).map_err(|e| {
+                                        GatewayError::Platform(format!("IMAP literal read: {e}"))
+                                    })?;
+                                }
+                                parts.push(ImapResponsePart::Literal(lit));
                             }
-                            parts.push(ImapResponsePart::Literal(lit));
                         }
                         if done {
                             break;
@@ -1011,13 +1062,13 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let login_resp = read_imap_response(stream, &t)?;
+    let login_resp = read_imap_response(stream, &t, max_literal_bytes)?;
     let last = login_resp
         .iter()
         .rev()
         .find_map(|p| match p {
             ImapResponsePart::Line(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-            ImapResponsePart::Literal(_) => None,
+            ImapResponsePart::Literal(_) | ImapResponsePart::OversizedLiteral(_) => None,
         })
         .unwrap_or_default();
     if !last.contains("OK") {
@@ -1030,7 +1081,7 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let _ = read_imap_response(stream, &t)?;
+    let _ = read_imap_response(stream, &t, max_literal_bytes)?;
 
     // SEARCH UNSEEN
     let t = next_tag();
@@ -1038,7 +1089,7 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let search_resp = read_imap_response(stream, &t)?;
+    let search_resp = read_imap_response(stream, &t, max_literal_bytes)?;
 
     let mut msg_ids: Vec<String> = Vec::new();
     for part in &search_resp {
@@ -1061,10 +1112,34 @@ fn read_unseen_imap_messages(
         let cmd = format!(
             "{t} FETCH {mid} (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n"
         );
-        stream
-            .write_all(cmd.as_bytes())
-            .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-        let fetch_resp = read_imap_response(stream, &t)?;
+        if let Err(e) = stream.write_all(cmd.as_bytes()) {
+            let err = GatewayError::Platform(format!("IMAP write: {e}"));
+            if messages.is_empty() {
+                return Err(err);
+            }
+            warn!(
+                message_id = mid,
+                error = %err,
+                collected = messages.len(),
+                "IMAP FETCH write failed mid-poll; returning already-collected messages"
+            );
+            break;
+        }
+        let fetch_resp = match read_imap_response(stream, &t, max_literal_bytes) {
+            Ok(resp) => resp,
+            Err(err) => {
+                if messages.is_empty() {
+                    return Err(err);
+                }
+                warn!(
+                    message_id = mid,
+                    error = %err,
+                    collected = messages.len(),
+                    "IMAP FETCH read failed mid-poll; returning already-collected messages"
+                );
+                break;
+            }
+        };
 
         if let Some(message) = incoming_message_from_imap_parts(mid, &fetch_resp, auth_policy) {
             messages.push(message);

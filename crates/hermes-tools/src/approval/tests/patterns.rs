@@ -536,6 +536,11 @@ fn test_flag_order_and_quote_obfuscation_cannot_bypass_approval_guards() {
         "echo x > '/dev/sda'",
         "echo x > /dev/$d",
         "echo x > /dev/sd*",
+        "echo TOKEN=x > '.env'",
+        "echo x > \".env\"",
+        "echo x > \"config.yaml\"",
+        "echo x > \"/etc/cron.d/$n\"",
+        "echo x > \"$dir/.env\"",
     ] {
         assert_ne!(
             check_approval(command),

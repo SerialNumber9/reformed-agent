@@ -367,7 +367,8 @@ impl Reader<'_> {
             Some(true) => {
                 if word.value.starts_with("/dev/") && (word.computed || word.pattern) {
                     self.out.ask.get_or_insert(COMPUTED);
-                } else if !word.computed && word.value.contains('/') {
+                }
+                if word.value.contains(['/', '.']) {
                     self.out.lines.push(format!(">{}", word.value));
                 }
             }

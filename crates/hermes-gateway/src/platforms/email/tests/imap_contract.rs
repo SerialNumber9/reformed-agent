@@ -242,3 +242,141 @@ fn imap_literal_framing_blocks_tag_desync_non_utf8_drift_and_keeps_empty_bodies(
     assert_eq!(messages[2].user_id, "admin@example.invalid");
     assert_eq!(messages[2].text, "Quoted empty body");
 }
+
+fn unseen_messages_raw_with_cap(
+    exchange: &[(&str, Vec<u8>)],
+    policy: &EmailInboundAuthPolicy,
+    max_literal_bytes: usize,
+) -> Result<Vec<IncomingMessage>, GatewayError> {
+    let (client, server) = UnixStream::pair().unwrap();
+    for socket in [&client, &server] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+    }
+    std::thread::scope(|scope| {
+        let mut client = client;
+        scope.spawn(move || {
+            let mut server = BufReader::new(server);
+            server
+                .get_mut()
+                .write_all(b"* OK fixture started\r\n")
+                .unwrap();
+            for (command, response) in exchange {
+                let mut line = String::new();
+                server.read_line(&mut line).unwrap();
+                assert_eq!(line, *command);
+                server.get_mut().write_all(response).unwrap();
+            }
+        });
+        read_unseen_imap_messages_with_cap(&mut client, USER, &PASSWORD, policy, max_literal_bytes)
+    })
+}
+
+#[test]
+fn imap_oversized_literal_skips_only_that_message_and_preserves_batch_on_later_error() {
+    let policy = EmailInboundAuthPolicy {
+        require_authenticated_sender: true,
+        authserv_id: Some("mx.example.invalid".to_string()),
+        allowed_users: vec!["alice@example.invalid".to_owned()],
+        admin_users: Vec::new(),
+        allow_all_users: false,
+    };
+
+    let make_normal = |seq: usize, tag: &str, text: &str| -> Vec<u8> {
+        let headers = concat!(
+            "From: Alice <alice@example.invalid>\r\n",
+            "Subject: Normal\r\n",
+            "Authentication-Results: mx.example.invalid; dmarc=pass header.from=example.invalid\r\n",
+            "\r\n",
+        );
+        format!(
+            "* {seq} FETCH (BODY[TEXT] {{{}}}\r\n{text} BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {{{}}}\r\n{headers})\r\n{tag} OK fetch complete\r\n",
+            text.len(),
+            headers.len(),
+        )
+        .into_bytes()
+    };
+
+    // Message 2 has an oversized 300-byte BODY[TEXT] (cap = 200) containing a fake tag line.
+    let mut oversized_body = b"A0005 OK fake tag inside oversized literal\r\n".to_vec();
+    oversized_body.resize(300, b'X');
+    let msg2_headers = concat!(
+        "From: Bob <bob@example.invalid>\r\n",
+        "Subject: Big attachment\r\n",
+        "Authentication-Results: mx.example.invalid; dmarc=pass header.from=example.invalid\r\n",
+        "\r\n",
+    );
+    let mut fetch_2 =
+        format!("* 2 FETCH (BODY[TEXT] {{{}}}\r\n", oversized_body.len()).into_bytes();
+    fetch_2.extend_from_slice(&oversized_body);
+    fetch_2.extend_from_slice(
+        format!(
+            " BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {{{}}}\r\n{msg2_headers})\r\nA0005 OK fetch complete\r\n",
+            msg2_headers.len()
+        )
+        .as_bytes(),
+    );
+
+    // 1. Oversized literal between two normal messages: msg 2 is drained & skipped, msg 1 and msg 3 both arrive.
+    let messages = unseen_messages_raw_with_cap(
+        &[
+            (LOGIN.as_str(), b"A0001 OK logged in\r\n".to_vec()),
+            ("A0002 SELECT INBOX\r\n", b"A0002 OK selected\r\n".to_vec()),
+            (
+                "A0003 SEARCH UNSEEN\r\n",
+                b"* SEARCH 1 2 3\r\nA0003 OK search complete\r\n".to_vec(),
+            ),
+            (
+                "A0004 FETCH 1 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                make_normal(1, "A0004", "first message"),
+            ),
+            (
+                "A0005 FETCH 2 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                fetch_2,
+            ),
+            (
+                "A0006 FETCH 3 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                make_normal(3, "A0006", "third message"),
+            ),
+            ("A0007 LOGOUT\r\n", Vec::new()),
+        ],
+        &policy,
+        200,
+    )
+    .unwrap();
+
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].text, "first message");
+    assert_eq!(messages[1].text, "third message");
+
+    // 2. If a later message triggers a hard read error (truncated literal), earlier already-collected
+    // messages are still returned rather than silently lost.
+    let truncated_fetch_2 = b"* 2 FETCH (BODY[TEXT] {500}\r\ntruncated".to_vec();
+    let partial = unseen_messages_raw_with_cap(
+        &[
+            (LOGIN.as_str(), b"A0001 OK logged in\r\n".to_vec()),
+            ("A0002 SELECT INBOX\r\n", b"A0002 OK selected\r\n".to_vec()),
+            (
+                "A0003 SEARCH UNSEEN\r\n",
+                b"* SEARCH 1 2\r\nA0003 OK search complete\r\n".to_vec(),
+            ),
+            (
+                "A0004 FETCH 1 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                make_normal(1, "A0004", "already seen"),
+            ),
+            (
+                "A0005 FETCH 2 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                truncated_fetch_2,
+            ),
+        ],
+        &policy,
+        200,
+    )
+    .unwrap();
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].text, "already seen");
+}
