@@ -88,7 +88,7 @@ Creating a profile does **not** make that profile directory the default project/
 **Examples:**
 
 ```bash
-# Blank profile — needs full setup
+# New profile with the model, personality and turn limit in your settings files
 hermes profile create mybot
 
 # Clone config only from current profile

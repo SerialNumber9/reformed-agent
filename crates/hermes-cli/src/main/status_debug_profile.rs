@@ -1658,31 +1658,30 @@ async fn run_profile(
                 out_map.remove(&overrides_key);
             }
 
-            // `profile use` writes these over the settings in use, so they start as those settings.
-            // A clone that has all 3 does not need the settings in use, which may not load.
+            // `profile use` writes these to `config.yaml`, so they start as what the settings files
+            // say. A clone that has all 3 does not need those files, which may not load.
             if ["model", "personality", "max_turns"]
                 .iter()
                 .any(|key| !out_map.contains_key(*key))
             {
-                let current = load_config(cli.config_dir.as_deref())
-                    .map_err(|e| AgentError::Config(e.to_string()))?;
-                // `load_config` goes on without a file that does not load, which would save the
-                // defaults here.
-                for name in ["gateway.json", "config.yaml", "cli-config.yaml"] {
-                    let path = config_dir.join(name);
-                    if hermes_config::loader::user_config_ignored()
-                        || !path.try_exists().unwrap_or(true)
-                    {
-                        continue;
-                    }
-                    let load = if name.ends_with(".json") {
-                        hermes_config::loader::load_from_json
-                    } else {
-                        hermes_config::loader::load_from_yaml
-                    };
-                    load(&path).map_err(|e| {
-                        AgentError::Config(format!("{} does not load: {e}", path.display()))
-                    })?;
+                // Not `load_config`: a managed value, or one set for this process, must not be
+                // saved as the user's own.
+                let current = if hermes_config::loader::user_config_ignored() {
+                    hermes_config::GatewayConfig::default()
+                } else {
+                    hermes_config::loader::load_config_files(&config_dir, |path, e| {
+                        Err(hermes_config::ConfigError::ValidationError(format!(
+                            "Cannot start a profile from {}: {e}",
+                            path.display()
+                        )))
+                    })
+                    .map_err(|e| AgentError::Config(e.to_string()))?
+                };
+                // `load_config_files` does not check the limits in `gateway.json`.
+                if current.max_turns == 0 {
+                    return Err(AgentError::Config(
+                        "max_turns must be greater than 0".into(),
+                    ));
                 }
                 // A provider set without a model loads as `<provider>:`, which `profile use`
                 // refuses.
@@ -1693,7 +1692,7 @@ async fn run_profile(
                         .is_some_and(|(_, name)| name.trim().is_empty())
                 {
                     return Err(AgentError::Config(format!(
-                        "The model in use, '{model}', names a provider but no model. Set a model \
+                        "The model in your settings, '{model}', names a provider but no model. Set a model \
                          first with `reformed model <provider>:<model>`."
                     )));
                 }

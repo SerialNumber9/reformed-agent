@@ -71,7 +71,7 @@ pub fn set_user_config_value(
     // A blank model would replace the provider named in it too.
     if key == "model" && value.trim().is_empty() {
         return Err(ConfigError::ValidationError(
-            "model must not be blank; the saved model was kept".to_string(),
+            "model must not be blank; nothing was changed".to_string(),
         ));
     }
 

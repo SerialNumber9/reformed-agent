@@ -24,13 +24,13 @@ That's it. `coder` is now its own Hermes profile with its own config, memory, an
 
 ## Creating a profile
 
-### Blank profile
+### New profile
 
 ```bash
 hermes profile create mybot
 ```
 
-Creates a fresh profile with bundled skills seeded. Its model, personality and turn limit start as the ones in your current settings. The global `--model`, `--provider` and `--personality` options do not change them. If one of your settings files, such as `config.yaml`, cannot be read or is not valid, or your settings name a provider but no model, the command stops without creating the profile. Run `mybot setup` to configure API keys, model, and gateway tokens.
+Creates a fresh profile with bundled skills seeded. Its model, personality and turn limit start as the ones in your settings files. Environment variables, managed settings and the global `--model`, `--provider` and `--personality` options do not change them. If one of your settings files, such as `config.yaml`, cannot be read or is not valid, or those files name a provider but no model, the command stops without creating the profile. Run `mybot setup` to configure API keys, model, and gateway tokens.
 
 ### Clone config only (`--clone`)
 

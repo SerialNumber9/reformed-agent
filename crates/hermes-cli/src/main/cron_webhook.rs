@@ -113,6 +113,12 @@ async fn run_cron(
             }
         }
         "create" | "add" => {
+            if let (Some(_), Some(extra)) = (&schedule, &job_id) {
+                return Err(AgentError::Config(format!(
+                    "cron create: '{extra}' is not used when --schedule is given. Leave it out, or \
+                     use --name to name the job"
+                )));
+            }
             let schedule = schedule
                 .or(job_id)
                 .filter(|s| !s.trim().is_empty())

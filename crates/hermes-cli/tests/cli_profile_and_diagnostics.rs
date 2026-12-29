@@ -194,6 +194,28 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
 }
 
 #[tokio::test]
+async fn a_new_profile_does_not_save_managed_or_environment_values_as_the_users_own() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    for dir in ["hermes", "managed"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let config = root.join("hermes/config.yaml");
+    let own = "model: anthropic:fixture-model\npersonality: concise\nmax_turns: 90\n";
+    fs::write(&config, own).unwrap();
+    fs::write(root.join("hermes/.env"), "HERMES_PERSONALITY=from-env\n").unwrap();
+    fs::write(
+        root.join("managed/config.yaml"),
+        "model: openai:managed\nmax_turns: 20\n",
+    )
+    .unwrap();
+    for action in ["create", "use"] {
+        command(root, &["profile", action, "work"], 0).await;
+    }
+    assert_eq!(fs::read_to_string(&config).unwrap(), own);
+}
+
+#[tokio::test]
 async fn a_settings_file_that_does_not_load_stops_a_new_profile_unless_it_is_ignored() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
@@ -208,7 +230,7 @@ async fn a_settings_file_that_does_not_load_stops_a_new_profile_unless_it_is_ign
         fs::write(&file, text).unwrap();
         let refused = command(root, &["profile", "create", "work"], 1).await;
         assert!(
-            refused.contains(&format!("{name} does not load")),
+            refused.contains("Cannot start a profile from") && refused.contains(name),
             "{refused}"
         );
         assert!(!work.exists());

@@ -370,6 +370,16 @@
                 (
                     CronArgs {
                         action: Some("create"),
+                        job_id: Some("0 9 * * 1"),
+                        schedule: Some("0 9 * * 5"),
+                        prompt: Some("a prompt"),
+                        ..CronArgs::default()
+                    },
+                    "is not used when --schedule is given",
+                ),
+                (
+                    CronArgs {
+                        action: Some("create"),
                         schedule: Some("0 * * * *"),
                         ..CronArgs::default()
                     },
