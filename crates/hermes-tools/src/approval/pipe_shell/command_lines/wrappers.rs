@@ -108,6 +108,27 @@ const WRAPPERS: &[Wrapper] = &[
     bare!("nohup"),
     bare!("setsid"),
     bare!("unbuffer"),
+    Wrapper {
+        short: "n",
+        long: &["adjustment"],
+        ..bare!("nice")
+    },
+    Wrapper {
+        short: "ks",
+        long: &["kill-after", "signal"],
+        positionals: 1,
+        ..bare!("timeout")
+    },
+    Wrapper {
+        short: "ioe",
+        long: &["input", "output", "error"],
+        ..bare!("stdbuf")
+    },
+    Wrapper {
+        short: "cn",
+        long: &["class", "classdata"],
+        ..bare!("ionice")
+    },
     // bash's `time` keyword (`time -p`) and GNU time (`/usr/bin/time -o f`).
     Wrapper {
         short: "fo",

@@ -429,6 +429,37 @@ impl WebExtractBackend for SearchOnlyExtractBackend {
     }
 }
 
+/// Checks every direct and redirect target at connect time via
+/// `SafePublicDnsResolver`, while exempting explicitly configured proxy hosts
+/// (from `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`) so private-address corporate
+/// or loopback proxies continue to work.
+struct CheckedUnlessProxy(crate::tools::url_safety::SafePublicDnsResolver);
+
+impl reqwest::dns::Resolve for CheckedUnlessProxy {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        if !is_extract_proxy_host(name.as_str()) {
+            return self.0.resolve(name);
+        }
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let addrs: reqwest::dns::Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn is_extract_proxy_host(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    crate::backends::vision::PROXY_ENV
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .any(|proxy| {
+            let address = proxy.split_once("://").map_or(&*proxy, |(_, rest)| rest);
+            url::Url::parse(&format!("http://{address}"))
+                .is_ok_and(|url| url.host_str() == Some(&lowered))
+        })
+}
+
 impl SimpleExtractBackend {
     pub fn new() -> Self {
         Self {
@@ -438,15 +469,17 @@ impl SimpleExtractBackend {
 
     fn http_client(&self) -> &Client {
         self.client.get_or_init(|| {
-            let resolver = crate::tools::url_safety::SafePublicDnsResolver::new(
-                crate::tools::url_safety::CheckedFetchPolicy::HonorPrivateUrlsConfig,
-            );
+            let resolver =
+                CheckedUnlessProxy(crate::tools::url_safety::SafePublicDnsResolver::new(
+                    crate::tools::url_safety::CheckedFetchPolicy::HonorPrivateUrlsConfig,
+                ));
             Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("hermes-agent/1.0")
                 // Redirects are followed by `get_with_checked_redirects`, which
                 // checks every hop before connecting to it, and the resolver pins
-                // DNS validation at connect time against DNS-rebinding SSRF.
+                // DNS validation at connect time against DNS-rebinding SSRF while
+                // honoring configured proxy hosts.
                 .dns_resolver(std::sync::Arc::new(resolver))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -1885,6 +1918,31 @@ mod redirect_tests {
         assert_eq!(parsed["original_size"], oversized_len);
         assert_eq!(parsed["content"].as_str().unwrap().len(), MAX_EXTRACT_BYTES);
         server.abort();
+    }
+
+    #[test]
+    fn extract_proxy_host_exemption_matches_configured_proxy_only() {
+        let _guard = crate::tools::url_safety::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> = crate::backends::vision::PROXY_ENV
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
+        for k in crate::backends::vision::PROXY_ENV {
+            std::env::remove_var(k);
+        }
+        assert!(!is_extract_proxy_host("localhost"));
+        std::env::set_var("HTTPS_PROXY", "http://localhost:7890");
+        assert!(is_extract_proxy_host("localhost"));
+        assert!(!is_extract_proxy_host("metadata.google.internal"));
+        for (k, v) in saved {
+            if let Some(val) = v {
+                std::env::set_var(k, val);
+            } else {
+                std::env::remove_var(k);
+            }
+        }
     }
 }
 

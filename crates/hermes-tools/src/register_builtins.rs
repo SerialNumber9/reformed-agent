@@ -35,8 +35,24 @@ enum HostParam {
     /// Read as a path on this machine unless it is an `http://` or
     /// `https://` URL.
     PathOrUrl(&'static str),
+    /// Non-empty remote resource URI (`http://`, `https://`, or explicit
+    /// 3-segment `pr://owner/repo/N` / `issue://owner/repo/N`); empty strings,
+    /// `file://`, `skill://`, `agent://`, `session://`, `memory://`,
+    /// `conflict://`, single-number `pr://N`, and bare paths all reach the host.
+    RemoteResourceUri(&'static str),
     /// Always a path on this machine, whatever it looks like.
     Path(&'static str),
+}
+
+fn is_remote_github_uri(uri: &str) -> bool {
+    let Some(spec) = uri
+        .strip_prefix("pr://")
+        .or_else(|| uri.strip_prefix("issue://"))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = spec.split('/').filter(|p| !p.is_empty()).collect();
+    parts.len() == 3
 }
 
 impl HostParam {
@@ -44,15 +60,22 @@ impl HostParam {
     /// machine: any value but null, unless it is a URL the parameter allows.
     /// The URL test is case-sensitive, like the handlers'.
     fn reaching_host(&self, params: &Value) -> Option<&'static str> {
-        let (key, url_allowed) = match *self {
-            Self::PathOrUrl(key) => (key, true),
-            Self::Path(key) => (key, false),
+        let key = match *self {
+            Self::PathOrUrl(k) | Self::RemoteResourceUri(k) | Self::Path(k) => k,
         };
         let value = params.get(key).filter(|value| !value.is_null())?;
-        let allowed = url_allowed
-            && value.as_str().is_some_and(|value| {
+        let allowed = match *self {
+            Self::PathOrUrl(_) => value.as_str().is_some_and(|value| {
                 value.is_empty() || value.starts_with("https://") || value.starts_with("http://")
-            });
+            }),
+            Self::RemoteResourceUri(_) => value.as_str().is_some_and(|value| {
+                !value.trim().is_empty()
+                    && (value.starts_with("https://")
+                        || value.starts_with("http://")
+                        || is_remote_github_uri(value))
+            }),
+            Self::Path(_) => false,
+        };
         (!allowed).then_some(key)
     }
 }
@@ -416,13 +439,15 @@ pub fn register_builtin_tools_with_data_dir(
                 Arc::new(|| false),
             );
         } else if matches!(name.as_str(), "ultra-feature-3" | "ultra-feature-4") {
-            // Read/search resource allows http(s):// URIs on non-local backends,
-            // while refusing file://, agent://, skill://, session://, memory://,
-            // conflict://, and bare host paths.
+            // Read/search resource allows non-empty http(s):// and explicit
+            // owner/repo/number pr:// or issue:// URIs on non-local backends,
+            // while refusing empty strings, file://, agent://, skill://,
+            // session://, memory://, conflict://, single-number pr://N, and
+            // bare host paths.
             reg(
                 registry,
                 toolset,
-                Arc::new(HostOnly(handler, &[HostParam::PathOrUrl("uri")])),
+                Arc::new(HostOnly(handler, &[HostParam::RemoteResourceUri("uri")])),
                 emoji,
                 vec![],
             );
@@ -1482,13 +1507,19 @@ pub(crate) mod tests {
                 serde_json::json!({ "path": path, "old_string": "host", "new_string": "changed" }),
             ),
             ("ultra-feature-3", serde_json::json!({ "uri": path })),
+            ("ultra-feature-3", serde_json::json!({ "uri": "" })),
             (
                 "ultra-feature-3",
                 serde_json::json!({ "uri": format!("file://{path}") }),
             ),
+            ("ultra-feature-3", serde_json::json!({ "uri": "pr://42" })),
             (
                 "ultra-feature-4",
                 serde_json::json!({ "uri": home.to_string_lossy(), "pattern": "host" }),
+            ),
+            (
+                "ultra-feature-4",
+                serde_json::json!({ "uri": "", "pattern": "." }),
             ),
             (
                 "ultra-feature-5",

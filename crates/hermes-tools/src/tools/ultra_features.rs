@@ -480,6 +480,9 @@ use edits::{replace_anchor, replace_line_range};
 
 async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
+    if uri.trim().is_empty() {
+        return Err(ToolError::InvalidParams("uri cannot be empty".into()));
+    }
     let max_chars = params
         .get("max_chars")
         .and_then(Value::as_u64)
@@ -503,6 +506,9 @@ async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<Strin
 
 async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
+    if uri.trim().is_empty() {
+        return Err(ToolError::InvalidParams("uri cannot be empty".into()));
+    }
     let pattern = required_str(&params, "pattern")?;
     let limit = params
         .get("limit")

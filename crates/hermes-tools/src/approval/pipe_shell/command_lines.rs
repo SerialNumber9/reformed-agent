@@ -33,8 +33,7 @@
 //! `if [[ c ]] cmd`, `while c { cmd }`) are not modelled. Hardline patterns
 //! still match the lines that are read.
 //!
-//! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
-//! `su -c` and code a shell reads from a here-document.
+//! Out of scope: wrappers outside `WRAPPERS` (`xargs`) and `su -c`.
 
 mod env_split;
 mod wrappers;
@@ -178,6 +177,8 @@ struct Simple<'t> {
     /// Next `(` in this frame opens a parenthesised `case` pattern (after
     /// `case ... in\n` or `;;` / `;&` / `;;&`).
     expect_case_pat: bool,
+    /// `Op::HereDoc` operator offsets attached to this simple command.
+    heredoc_ops: Vec<usize>,
 }
 
 /// Whether the operator first in `tokens` ends a `case` pattern: a `)`,
@@ -285,6 +286,7 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
         depth,
         fish,
         out,
+        shell_heredocs: Vec::new(),
     };
     let mut current = Simple::default();
     let mut outer = Vec::new();
@@ -306,10 +308,28 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
                 reader.close_frame(&mut current, &inner)?;
             }
             Token::Opaque if in_backtick(&current, &outer) => return Err(BACKTICKS),
-            Token::Body { .. } | Token::Opaque => {}
+            Token::Body {
+                start,
+                end,
+                computed,
+                operator,
+            } => {
+                if let Some(&(_, is_fish)) = reader
+                    .shell_heredocs
+                    .iter()
+                    .find(|&&(op_at, _)| op_at == *operator)
+                {
+                    if *computed {
+                        reader.out.ask.get_or_insert(COMPUTED);
+                    }
+                    reader.read_carrier(&text[*start..*end], is_fish)?;
+                }
+            }
+            Token::Opaque => {}
         }
     }
-    reader.add_command(&current.words, false)
+    let heredocs = std::mem::take(&mut current.heredoc_ops);
+    reader.add_command(&current.words, &heredocs, false)
 }
 
 fn in_backtick(current: &Simple<'_>, outer: &[Simple<'_>]) -> bool {
@@ -330,6 +350,8 @@ struct Reader<'a> {
     depth: usize,
     fish: bool,
     out: &'a mut Lines,
+    /// `(heredoc_operator_offset, is_fish)` for here-documents fed to a shell command.
+    shell_heredocs: Vec<(usize, bool)>,
 }
 
 impl Reader<'_> {
@@ -342,10 +364,14 @@ impl Reader<'_> {
 
     fn handle_word<'t>(&mut self, word: &'t Word, current: &mut Simple<'t>) {
         match current.redirect.take() {
-            Some(true) if word.value.contains(['/', '.']) => {
-                self.out.lines.push(format!(">{}", word.value));
+            Some(true) => {
+                if word.value.starts_with("/dev/") && (word.computed || word.pattern) {
+                    self.out.ask.get_or_insert(COMPUTED);
+                } else if !word.computed && word.value.contains('/') {
+                    self.out.lines.push(format!(">{}", word.value));
+                }
             }
-            Some(_) => {}
+            Some(false) => {}
             None => {
                 if !word.quoted
                     && word.value == "esac"
@@ -368,11 +394,15 @@ impl Reader<'_> {
         current: &mut Simple<'_>,
     ) -> Result<(), &'static str> {
         if !matches!(op, Op::Pipe | Op::Terminator) {
+            if op == Op::HereDoc {
+                current.heredoc_ops.push(at);
+            }
             current.redirect = Some(op == Op::Redirect && is_output_redirect(self.text, at));
             return Ok(());
         }
         current.redirect = None;
         let words = std::mem::take(&mut current.words);
+        let heredocs = std::mem::take(&mut current.heredoc_ops);
         let pat_end = ends_pattern(self.text, &self.tokens[index..]);
         if !self.fish {
             if starts_keyword(&words, "case") {
@@ -388,7 +418,7 @@ impl Reader<'_> {
             }
         }
         let data = current.array || current.arith || current.case_pattern || pat_end;
-        self.add_command(&words, data)
+        self.add_command(&words, &heredocs, data)
     }
 
     fn open_frame<'t>(
@@ -439,6 +469,7 @@ impl Reader<'_> {
         }
         self.add_command(
             &inner.words,
+            &inner.heredoc_ops,
             inner.array || inner.arith || inner.case_pattern,
         )
     }
@@ -448,7 +479,12 @@ impl Reader<'_> {
     /// shell's `-c` code, `eval`'s joined words and wrapper carriers (`env -S`,
     /// `flock -c`) are read in turn. `data`: the words are a `case` pattern, an
     /// array's elements or arithmetic, which the shell does not run.
-    fn add_command(&mut self, words: &[&Word], data: bool) -> Result<(), &'static str> {
+    fn add_command(
+        &mut self,
+        words: &[&Word],
+        heredocs: &[usize],
+        data: bool,
+    ) -> Result<(), &'static str> {
         if data || words.is_empty() {
             return Ok(());
         }
@@ -510,6 +546,10 @@ impl Reader<'_> {
             return self.scan_eval(&words[at + 1..]);
         }
         if name.is(PIPE_SHELL_NAMES) {
+            let is_fish = name.is(&["fish"]);
+            for &op_at in heredocs {
+                self.shell_heredocs.push((op_at, is_fish));
+            }
             return self.scan_shell(&name, &words[at + 1..]);
         }
         Ok(())

@@ -168,11 +168,14 @@ fn parse_rm_tokens(tokens: &[String]) -> (bool, bool, bool, Vec<&str>) {
             continue;
         }
         if !after_dd && tok.starts_with("--") {
-            if tok.eq_ignore_ascii_case("--recursive") {
+            let opt = tok.to_ascii_lowercase();
+            // GNU getopt_long accepts any unambiguous prefix (`--r`..`--recursive`,
+            // `--f`..`--force`, `--no-preserve-root`).
+            if opt.len() >= 3 && "--recursive".starts_with(&opt) {
                 has_r = true;
-            } else if tok.eq_ignore_ascii_case("--force") {
+            } else if opt.len() >= 3 && "--force".starts_with(&opt) {
                 has_f = true;
-            } else if tok.eq_ignore_ascii_case("--no-preserve-root") {
+            } else if opt.len() >= 4 && "--no-preserve-root".starts_with(&opt) {
                 has_no_preserve_root = true;
             }
             continue;
@@ -392,7 +395,7 @@ fn stop_system(verb_end: &str) -> Regex {
         (?:
             (?:sudo(?:\s+-[A-Za-z0-9_=/-]+)*\s+)?
             (?:env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S+)*\s+)?
-            (?:(?:exec|nohup|setsid)\s+)?
+            (?:(?:exec|nohup|setsid|nice|stdbuf|ionice|timeout)(?:\s+(?:-[A-Za-z0-9_=/-]+|\d+[smhd]?))*\s+)*
         )
         (?:
             (?:shutdown|reboot|halt|poweroff){verb_end}|
