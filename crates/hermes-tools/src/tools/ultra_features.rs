@@ -547,7 +547,7 @@ fn benchmark_ledger() -> String {
 mod edits;
 #[cfg(test)]
 use edits::find_recovered_anchor;
-use edits::{find_conflicts, hash_edit, resolve_conflict, transaction_preview};
+use edits::{find_conflict, hash_edit, resolve_conflict, transaction_preview};
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use edits::{replace_anchor, replace_line_range};
 
@@ -690,9 +690,10 @@ impl Resolve for CheckedUnlessProxy {
         let lookup = self.0.lookup(host.clone());
         Box::pin(async move {
             let found = lookup.await?;
-            let exempt = found
-                .iter()
-                .all(|addr| qq_multimedia_benchmark_exception(&host, "https", &addr.ip()));
+            let exempt = !found.is_empty()
+                && found
+                    .iter()
+                    .all(|addr| qq_multimedia_benchmark_exception(&host, "https", &addr.ip()));
             if is_proxy || exempt {
                 return Ok(Box::new(found.into_iter()) as Addrs);
             }
@@ -990,11 +991,7 @@ fn read_agent_resource(spec: &str, state: &UltraFeatureState) -> Result<String, 
 
 fn read_conflict_resource(spec: &str) -> Result<String, ToolError> {
     let idx = spec.parse::<usize>().unwrap_or(0);
-    let conflicts = find_conflicts(&HostReadGuard::new(), Path::new("."))?;
-    conflicts
-        .get(idx)
-        .map(|c| json!(c).to_string())
-        .ok_or_else(|| ToolError::NotFound(format!("conflict://{idx} not found")))
+    Ok(json!(find_conflict(Path::new("."), idx)?).to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]

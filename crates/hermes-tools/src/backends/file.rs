@@ -683,32 +683,27 @@ impl LocalSearchBackend {
     /// Building the rules looks up many paths, so it stays off the async worker.
     async fn guarded_root(path: &str) -> Result<GuardedRoot, ToolError> {
         let path = path.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let guard = CredentialGuard::new();
-            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-            let root = check_search_root(std::path::Path::new(&path), &guard, &safety)?;
-            let real = std::fs::canonicalize(root)
-                .map_err(|_| ToolError::ExecutionFailed(format!("Path '{path}' does not exist")))?;
-            let real = Self::allowed_root(&path, real, &safety)?;
-            Ok((guard, safety, real))
-        })
-        .await
-        .expect("search root blocking task")
+        tokio::task::spawn_blocking(move || Self::resolved_root(&path, std::fs::canonicalize))
+            .await
+            .expect("search root blocking task")
     }
 
-    /// `real`, the resolved form of `path`. Only that form shows that a mapped drive is a
-    /// network share, which the rules refuse.
-    fn allowed_root(
+    fn resolved_root(
         path: &str,
-        real: std::path::PathBuf,
-        safety: &hermes_config::file_safety::ReadSafetyGuard,
-    ) -> Result<std::path::PathBuf, ToolError> {
+        resolve: impl FnOnce(std::path::PathBuf) -> std::io::Result<std::path::PathBuf>,
+    ) -> Result<GuardedRoot, ToolError> {
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let root = check_search_root(std::path::Path::new(path), &guard, &safety)?;
+        let real = resolve(root)
+            .map_err(|_| ToolError::ExecutionFailed(format!("Path '{path}' does not exist")))?;
+        // Only the resolved form shows that a mapped drive is a network share.
         if safety.is_resolved_entry_blocked(&real, true) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Access denied: '{path}' leads to a protected or network folder"
             )));
         }
-        Ok(real)
+        Ok((guard, safety, real))
     }
 
     fn search_entry_allowed(
@@ -1803,14 +1798,18 @@ mod tests {
         }
     }
 
-    /// Searches `root` for `needle` by content and for `*` by name, and returns the final
-    /// names found by each and how many protected entries it left out.
-    async fn search_both(root: &std::path::Path) -> Result<[(Vec<String>, Value); 2], ToolError> {
+    /// Searches the files that match `glob` below `root` for `needle`, and for names that match
+    /// it. Returns the final names found by each and how many protected entries it left out.
+    async fn search_both(
+        root: &std::path::Path,
+        glob: &str,
+    ) -> Result<[(Vec<String>, Value); 2], ToolError> {
         let (backend, root) = (LocalSearchBackend::new(), root.to_str().unwrap());
+        let mode = Some("files_only");
         let content = backend
-            .search_content("needle", root, None, None, None, Some("files_only"), None)
+            .search_content("needle", root, Some(glob), None, None, mode, None)
             .await?;
-        let names = backend.search_files("*", root, None, None).await?;
+        let names = backend.search_files(glob, root, None, None).await?;
         Ok([content, names].map(|raw| {
             let parsed: Value = serde_json::from_str(&raw).unwrap();
             let mut names: Vec<String> = parsed["files"]
@@ -1844,6 +1843,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "needle").unwrap();
         }
+        link_dir(&home.join("skills"), &home.join("credentials.json"));
         let roots = vec![home.clone(), home.join("skills").join("..")];
         #[cfg(unix)]
         let roots = {
@@ -1858,9 +1858,10 @@ mod tests {
         crate::test_env::with_env(&vars, || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             for root in roots {
-                let [content, names] = runtime.block_on(search_both(&root)).unwrap();
-                // `auth` and `my_secret.txt` are left out.
-                assert_eq!((&content.1, &names.1), (&json!(2), &json!(2)), "{root:?}");
+                let [content, names] = runtime.block_on(search_both(&root, "*")).unwrap();
+                // `auth` and `my_secret.txt` are left out. So is the link `credentials.json`,
+                // which a search by content counts as a link.
+                assert_eq!((&content.1, &names.1), (&json!(2), &json!(3)), "{root:?}");
                 assert_eq!(content.0, ["config.rs", "list.md", "notes.txt"], "{root:?}");
                 assert_eq!(
                     names.0,
@@ -1874,15 +1875,21 @@ mod tests {
                     "{root:?}"
                 );
             }
+            // An entry left out is counted whether or not its name matches.
+            let rust_files = vec!["config.rs".to_owned()];
+            assert_eq!(
+                runtime.block_on(search_both(&home, "*.rs")).unwrap(),
+                [(rust_files.clone(), json!(2)), (rust_files, json!(3))]
+            );
             // The name marks a file, not a folder.
             let [content, _] = runtime
-                .block_on(search_both(&home.join("credential_guard")))
+                .block_on(search_both(&home.join("credential_guard"), "*"))
                 .unwrap();
             assert_eq!(content, (vec!["config.rs".to_owned()], Value::Null));
             #[cfg(unix)]
             assert_eq!(
                 runtime
-                    .block_on(search_both(&home.join(".config")))
+                    .block_on(search_both(&home.join(".config"), "*"))
                     .unwrap(),
                 [(vec![], json!(1)), (vec![], json!(1))]
             );
@@ -1913,15 +1920,18 @@ mod tests {
 
     #[test]
     fn a_root_that_resolves_to_a_network_share_is_refused() {
-        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        let local = tmp.path().to_path_buf();
-        let kept = LocalSearchBackend::allowed_root("work", local.clone(), &safety);
-        assert_eq!(kept.unwrap(), local);
-        let share = std::path::PathBuf::from(r"\\?\UNC\server\share\");
-        let refused = LocalSearchBackend::allowed_root("Z:\\", share, &safety);
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("Access denied: 'Z:\\'"), "{refused}");
+        let root = tmp.path().to_str().unwrap();
+        let resolved_to = |real: &str| {
+            let real = std::path::PathBuf::from(real);
+            LocalSearchBackend::resolved_root(root, |_| Ok(real)).map(|(_, _, real)| real)
+        };
+        assert_eq!(resolved_to(root).unwrap(), tmp.path());
+        let refused = resolved_to(r"\\?\UNC\server\share\")
+            .unwrap_err()
+            .to_string();
+        let reason = format!("Access denied: '{root}' leads to a protected or network folder");
+        assert!(refused.contains(&reason), "{refused}");
     }
 
     #[test]

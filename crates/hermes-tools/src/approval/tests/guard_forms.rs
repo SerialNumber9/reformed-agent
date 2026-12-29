@@ -50,7 +50,13 @@ fn authority_guards_read_what_a_posix_shell_runs() {
     let manager = ApprovalManager::new();
     let in_docker = |command| manager.check_approval_for_environment(command, "docker");
     assert_eq!(in_docker(unread[0]), ApprovalDecision::Denied);
-    assert_eq!(in_docker("echo {a,b}"), ApprovalDecision::Approved);
+    for command in ["echo {a,b}", "timeout 60 ./x*.sh"] {
+        assert_eq!(
+            in_docker(command),
+            ApprovalDecision::Approved,
+            "{command:?}"
+        );
+    }
 }
 
 #[test]
@@ -78,6 +84,24 @@ fn lines_for_a_windows_shell_need_not_read_as_posix_code() {
         ("it's", true, &cli, ApprovalDecision::RequiresConfirmation),
         ("git push", true, &cron, ApprovalDecision::Denied),
         ("git push", true, &cli, ApprovalDecision::Approved),
+        (
+            "- git push works again",
+            false,
+            &cron,
+            ApprovalDecision::Approved,
+        ),
+        (
+            "Fixed (git push now waits)",
+            false,
+            &cron,
+            ApprovalDecision::Approved,
+        ),
+        (
+            "Fixed (rd /s now waits)",
+            false,
+            &cron,
+            ApprovalDecision::Approved,
+        ),
     ] {
         assert_eq!(
             manager.check_lines_with_authority(line, ask_unread, false, authority),
@@ -85,6 +109,91 @@ fn lines_for_a_windows_shell_need_not_read_as_posix_code() {
             "{line:?} {ask_unread}"
         );
     }
+}
+
+#[test]
+fn input_reads_as_shell_where_its_commands_can_be_told_apart() {
+    const WHOLE: (bool, bool) = (true, false);
+    const LINES: (bool, bool) = (false, true);
+    const BOTH: (bool, bool) = (true, true);
+    for (text, readings) in [
+        ("echo ok", WHOLE),
+        ("timeout 5 ./x*.sh\nid", WHOLE),
+        // What these run is unclear, but not where they end.
+        ("pwsh -File x.ps1 -c foo\nid", WHOLE),
+        ("pwsh -fi x.ps1\nid", WHOLE),
+        ("pwsh -cwa\nid", WHOLE),
+        ("bash -c -- 'it\"s'\nid", WHOLE),
+        ("pwsh -File x.ps1\nid", LINES),
+        ("pwsh -c\nid", LINES),
+        ("command\nid", LINES),
+        ("command\n'rm' -rf /", BOTH),
+        ("./x*.sh\nid", LINES),
+        ("./x*.sh\n'rm' -rf /", LINES),
+        ("it's\nid", LINES),
+        ("| Command | Description |\n| `id` | yours |", LINES),
+    ] {
+        assert_eq!(shell_readings(text), readings, "{text:?}");
+    }
+}
+
+#[test]
+fn a_program_behind_a_wrapper_is_found_however_its_path_or_the_value_is_written() {
+    assert_decision(
+        &[
+            r"C:\tools/reboot",
+            r"C:\Windows/System32/shutdown -h now",
+            r"timeout 5 a\rm '-rf' /",
+            "bash -c \"timeout $T rm '-rf' /\"",
+            "FOO=1 sh -c \"nice -n $N rm '-rf' /home\"",
+        ],
+        ApprovalDecision::Denied,
+    );
+    assert_decision(
+        &[
+            r"timeout 5 .\format D:",
+            r"nice .\bin\format D:",
+            r"stdbuf -oL %windir%\system32\format.com D: /q",
+        ],
+        ApprovalDecision::RequiresConfirmation,
+    );
+}
+
+#[test]
+fn only_the_options_of_sudo_itself_may_ask_for_a_password() {
+    let line = |command: &str| format!("bash <<'EOF'\n{command}\nEOF");
+    for command in [
+        "sudo usermod -aG docker me",
+        "sudo -u root ls -la",
+        "sudo -H --user root -p 'a b' ls -la",
+        "sudo A=1 ls -la",
+        "sudo -n -- ls -la",
+    ] {
+        assert_decision(&[&line(command)], ApprovalDecision::RequiresConfirmation);
+    }
+    for command in [
+        "sudo -S id",
+        "sudo '-S' id",
+        "sudo -kS id",
+        "sudo -u root -S id",
+        "sudo --user root -p 'a b' --stdin id",
+        "sudo A='b c' -A id",
+        "sudo $X --askpass id",
+    ] {
+        assert_decision(&[&line(command)], ApprovalDecision::Denied);
+    }
+}
+
+#[test]
+fn sql_over_several_lines_asks_only_without_a_where() {
+    assert_decision(
+        &["DELETE FROM t\nWHERE x < 5;", "SELECT 1;\nDELETE FROM t\nWHERE x < 5;"],
+        ApprovalDecision::Approved,
+    );
+    assert_decision(
+        &["DELETE FROM t", "SELECT 1;\ndelete from t;"],
+        ApprovalDecision::RequiresConfirmation,
+    );
 }
 
 #[test]
@@ -131,6 +240,10 @@ fn powershell_flags_are_read_in_every_form() {
         "pwsh -File x.ps1 /co foo",
         "pwsh -File x.ps1 -c foo",
         "pwsh -wd /co -File x.ps1",
+        "pwsh x.ps1 -f y",
+        "pwsh x.ps1 -File y",
+        "pwsh x.ps1 /f y",
+        "pwsh x.ps1 /file y",
     ];
     assert_windows_floor(&scripts, Some(TargetDescriptor::WinFloorUnparsedCommand));
     assert_decision(&scripts, ApprovalDecision::RequiresConfirmation);
@@ -145,6 +258,14 @@ fn powershell_flags_are_read_in_every_form() {
             "pwsh -en x",
             "pwsh /enc x",
             "pwsh --EncodedCommand x",
+            "pwsh.ps1 -en x",
+            "pwsh x.ps1 -e y",
+            "pwsh x.ps1 -ec y",
+            "pwsh x.ps1 -enc y",
+            "pwsh x.ps1 -EncodedCommand y",
+            "pwsh x.ps1 /e y",
+            "pwsh x.ps1 /ec y",
+            "pwsh x.ps1 /enc y",
         ],
         Some(TargetDescriptor::WinFloorEncodedPowershell),
     );
@@ -155,7 +276,14 @@ fn powershell_flags_are_read_in_every_form() {
         "pwsh -ep Bypass",
         "pwsh x.ps1",
         "pwsh -c Get-ChildItem -File",
+        "pwsh -Command Get-ChildItem -File",
+        "pwsh /c Get-ChildItem -File",
         "pwsh /Command Get-ChildItem -File",
+        // These options are the script's own.
+        "pwsh x.ps1 --file data.csv",
+        "pwsh X.PS1 -fi data.csv",
+        "pwsh x.ps1 --command",
+        "pwsh x.ps1 --enc utf8",
         "pwsh -c pwsh -c pwsh -c pwsh -c ls",
     ];
     assert_windows_floor(&plain, None);
@@ -287,9 +415,22 @@ fn quoted_arguments_of_guarded_programs_match_the_patterns() {
             "mv x '/etc/y'",
             "install x '/etc/y'",
             "sed -i s/a/b/ '/etc/y'",
+            "sed -i '' s/a/b/ '/etc/y'",
+            "sed -i -e s/a/b/ -e '/bin/d' '/etc/y'",
+            "sed -i --expression s/a/b/ '/etc/y'",
             "killall -s '9' x",
         ],
         ApprovalDecision::RequiresConfirmation,
+    );
+    assert_decision(
+        &[
+            "sed -i '/etc/d' f",
+            "sed -i '' '/bin/d' f",
+            "sed -i -e '/bin/d' -ne '/usr/d' f",
+            "sed -i",
+            "sed -i -e",
+        ],
+        ApprovalDecision::Approved,
     );
     assert_decision(
         &["init '0'", "telinit '6'", "rm -rf '/ETC'"],

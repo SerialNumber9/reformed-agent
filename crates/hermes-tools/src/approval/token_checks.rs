@@ -182,18 +182,25 @@ fn lets_others_write(mode: &str, broad: bool) -> bool {
 fn git_finding(args: &[Arg]) -> Option<&'static str> {
     let at = git_subcommand_at(args.iter().map(|arg| arg.text.as_str()))?;
     let mut words = args[at..].iter().map(|arg| arg.text.as_str());
-    let short_force =
-        |word: &str| word.starts_with('-') && !word.starts_with("--") && word.contains('f');
+    let short =
+        |word: &str, flag| word.starts_with('-') && !word.starts_with("--") && word.contains(flag);
     match args[at].text.as_str() {
         "reset" => words
             .any(|word| word == "--hard")
             .then_some("git reset --hard (destroys uncommitted changes)"),
         // `--force-with-lease` and a `+` before a refspec force the push too.
         "push" => words
-            .any(|word| word.starts_with("--force") || word.starts_with('+') || short_force(word))
+            .any(|word| word.starts_with("--force") || word.starts_with('+') || short(word, 'f'))
             .then_some("git force push (rewrites remote history)"),
+        "clean"
+            if words
+                .clone()
+                .any(|word| word == "--dry-run" || short(word, 'n')) =>
+        {
+            None
+        }
         "clean" => words
-            .any(|word| word == "--force" || short_force(word))
+            .any(|word| word == "--force" || short(word, 'f'))
             .then_some("git clean with force (deletes untracked files)"),
         _ => None,
     }

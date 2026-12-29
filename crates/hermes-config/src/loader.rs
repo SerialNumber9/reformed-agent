@@ -1556,7 +1556,7 @@ fn load_dotenv_in(home: &Path) {
             let _ = writeln!(
                 std::io::stderr(),
                 "Ignored {MANAGED_DIR_ENV} in {}, so the managed settings it points to do not \
-                 apply. Set it in the environment you start from instead.",
+                 apply. Only the environment you start from can set it.",
                 env_file.display()
             );
         }
@@ -1815,18 +1815,17 @@ fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
         })
 }
 
-/// Whether the `.env` file at `path` names a managed folder and the environment Hermes starts
-/// with names none.
+/// Whether the `.env` file at `path` names a managed folder other than the one that the
+/// environment Hermes starts with names.
 fn names_ignored_managed_dir(path: &Path) -> bool {
-    if std::env::var_os(MANAGED_DIR_ENV).is_some_and(|dir| !dir.is_empty()) {
-        return false;
-    }
+    let in_force = PathBuf::from(std::env::var_os(MANAGED_DIR_ENV).unwrap_or_default());
     let contents = read_env_text(path).unwrap_or_default();
     sanitize_env_lines(&contents)
         .lines()
         .filter_map(dotenv_assignment)
         .any(|(key, value)| {
-            env_name_key(key) == MANAGED_DIR_ENV && !strip_quotes(value.trim()).is_empty()
+            let dir = strip_quotes(value.trim());
+            env_name_key(key) == MANAGED_DIR_ENV && !dir.is_empty() && in_force != Path::new(dir)
         })
 }
 

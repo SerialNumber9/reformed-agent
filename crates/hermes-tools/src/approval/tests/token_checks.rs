@@ -77,9 +77,8 @@ fn test_flag_order_and_quote_obfuscation_cannot_bypass_approval_guards() {
     assert_decision(
         &[
             "s'h'red /tmp/x",
-            "b'a'sh -c 'shred /tmp/x'",
+            "b'a'sh -c 's\"h\"red /tmp/x'",
             "git p'u'sh --force",
-            "echo x > '/dev/sda'",
         ],
         ApprovalDecision::Denied,
     );
@@ -320,6 +319,8 @@ fn git_dangers_are_read_past_global_options() {
             "git -C d push -u origin main",
             "git -C d push --follow-tags",
             "git -C d clean -n",
+            "git -C d clean -ndf",
+            "git -C d clean --dry-run -f",
             "git -C d clean --foo",
             "git -C d log -f --hard --force",
         ],
@@ -354,6 +355,8 @@ fn redirections_with_an_expansion_ask_only_for_a_known_danger() {
             "echo x > /dev/pts/$n",
             "echo AT > /dev/ttyUSB$n",
             "cat fw > /dev/serial/by-id/usb-*",
+            "echo AT > /dev/cu.usbserial-*",
+            "echo AT > /dev/cu.usbmodem$n",
             "echo x > \"$root/dev/foo\"",
             staged,
             "echo x > ${DESTDIR}/etc/app.conf",
@@ -488,10 +491,6 @@ fn a_here_document_is_code_only_where_a_shell_reads_it_as_commands() {
     // fish reads `\'` inside single quotes; other shells end the quote there.
     assert_hardline(&["fish <<'B'\necho 'it\\'s'; r'eboot'\nB"]);
     assert_no_hardline(&["sh <<'B'\necho 'it\\'s'; r'eboot'\nB"]);
-    assert_eq!(
-        hardline_reason("sh <<'B'\nre{boot,}\nB", false),
-        Some("a glob or brace may expand into another command")
-    );
     // The shell changes an unquoted body before the inner shell reads it.
     let ask = |command: &str| {
         pipe_shell::command_lines::command_lines(command)

@@ -258,12 +258,8 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
         }
         "read" => {
             let idx = params.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let conflicts = run_blocking(move || find_conflicts(&HostReadGuard::new(), &path));
-            let conflicts = conflicts.await?;
-            conflicts
-                .get(idx)
-                .map(|c| json!(c).to_string())
-                .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))
+            let conflict = run_blocking(move || find_conflict(&path, idx)).await?;
+            Ok(json!(conflict).to_string())
         }
         "resolve" => resolve_conflict_hunk(path, &params).await,
         other => Err(ToolError::InvalidParams(format!(
@@ -272,10 +268,21 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
     }
 }
 
-pub(super) fn find_conflicts(
-    guard: &HostReadGuard,
-    path: &Path,
-) -> Result<Vec<ConflictHunk>, ToolError> {
+/// The conflict numbered `idx`. The error for an unknown number tells of files that could not be
+/// read, as one of them may hold the conflict.
+pub(super) fn find_conflict(path: &Path, idx: usize) -> Result<ConflictHunk, ToolError> {
+    let guard = HostReadGuard::new();
+    let found = find_conflicts(&guard, path)?.into_iter().nth(idx);
+    found.ok_or_else(|| {
+        let unread = match guard.skipped.borrow().len() {
+            0 => String::new(),
+            skipped => format!("; files that could not be read: {skipped}"),
+        };
+        ToolError::NotFound(format!("conflict index {idx} not found{unread}"))
+    })
+}
+
+fn find_conflicts(guard: &HostReadGuard, path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
     guard.check_root(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
@@ -351,15 +358,12 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
 }
 
 async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, ToolError> {
-    let conflicts = run_blocking(move || find_conflicts(&HostReadGuard::new(), &path)).await?;
     let idx = params
         .get("index")
         .and_then(Value::as_u64)
         .ok_or_else(|| ToolError::InvalidParams("resolve requires index".into()))?
         as usize;
-    let conflict = conflicts
-        .get(idx)
-        .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))?;
+    let conflict = run_blocking(move || find_conflict(&path, idx)).await?;
     let choice = required_str(params, "choice")?;
     let replacement = match choice {
         "ours" => conflict.ours.clone(),

@@ -183,7 +183,7 @@ async fn new_messages_are_put_off_while_too_many_are_remembered() {
     let app = make_app("a", "ww_test", 1);
     let (inbound, mut rx, seen) = new_state();
     let now = Instant::now();
-    let earlier = (1..WECOM_CALLBACK_MAX_SEEN_ENTRIES).map(|idx| (format!("earlier-{idx}"), now));
+    let earlier = (1..200_000).map(|idx| (format!("earlier-{idx}"), now));
     seen.write().await.extend(earlier);
     let (logged, _guard) = crate::test_support::capture_logs();
     for (id, status) in [("m-1", "200"), ("m-2", "503"), ("m-1", "200")] {
@@ -196,7 +196,7 @@ async fn new_messages_are_put_off_while_too_many_are_remembered() {
     let message = rx.try_recv().expect("the message that fitted");
     assert_eq!(message.message_id.as_deref(), Some("m-1"));
     assert!(rx.try_recv().is_err());
-    assert_eq!(seen.read().await.len(), WECOM_CALLBACK_MAX_SEEN_ENTRIES);
+    assert_eq!(seen.read().await.len(), 200_000);
     let warning = "Refusing a WeCom callback: too many arrived in the last 11 minutes";
     let warnings = logged.lock().unwrap().clone();
     assert_eq!(warnings.iter().filter(|m| *m == warning).count(), 1);
@@ -210,7 +210,8 @@ async fn a_chunked_message_is_accepted_with_or_without_a_trailer() {
         let xml = format!("<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>{id}</MsgId></xml>");
         let enc = encrypt_xml(1, &xml, &app.corp_id);
         let sig = sign(&app, &enc);
-        let (first, second) = ("<xml>\n", format!("<Encrypt>{enc}</Encrypt></xml>"));
+        // The first chunk ends in a blank line, which must not end the read.
+        let (first, second) = ("<xml>\r\n", format!("<Encrypt>{enc}</Encrypt></xml>"));
         let request = format!(
             "POST {PATH}?msg_signature={sig}&timestamp={TS}&nonce={NONCE} HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n{trailer}\r\n",
             first.len(),

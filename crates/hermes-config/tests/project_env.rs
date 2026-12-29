@@ -307,10 +307,12 @@ fn a_managed_folder_named_only_in_the_home_env_file_is_reported_once() {
     let project = tempfile::tempdir().unwrap();
     let managed = tempfile::tempdir().unwrap();
     let managed = managed.path().to_str().unwrap();
+    let same = format!("HERMES_MANAGED_DIR=\"{managed}/\"\n");
     for (contents, started_with, notices) in [
         ("HERMES_MANAGED_DIR=/srv/policy\n", None, 1),
         ("HERMES_MANAGED_DIR=/srv/policy\n", Some(""), 1),
-        ("HERMES_MANAGED_DIR=/srv/policy\n", Some(managed), 0),
+        ("HERMES_MANAGED_DIR=/srv/policy\n", Some(managed), 1),
+        (same.as_str(), Some(managed), 0),
         (
             "PROJECT_FIXTURE_JOINED=12345HERMES_MANAGED_DIR='/srv/policy'\n",
             None,

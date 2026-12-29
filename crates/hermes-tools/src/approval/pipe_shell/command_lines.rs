@@ -23,7 +23,9 @@
 //! (a here-document's delimiter or body misplaced, quotes in `"${...}"`),
 //! opaque text inside backticks (where bash removes a level of escapes first)
 //! and a glob or brace the shell may expand into another program or option
-//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array.
+//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array. Behind
+//! `timeout`, `nice`, `stdbuf` or `ionice` and in a here-document, such text
+//! asks instead (`Reader::asks_unread`) and the rest is still read.
 //!
 //! Some text is read but its lines may miss a command, so `Lines::ask` names
 //! why a person must decide, and the command is not blocked: an expansion in
@@ -46,9 +48,11 @@ mod wrappers;
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
 pub(in crate::approval) use render::git_subcommand_at;
-use render::{dequoted, render};
+use render::{dequoted, line};
 pub(in crate::approval) use wrappers::shell_code;
-use wrappers::{first_non_reserved, fish_code, may_name_command, program};
+use wrappers::{
+    first_non_reserved, fish_code, is_value_wrapper, may_name_command, program, ProgramResult,
+};
 
 const TOO_DEEP: &str = "shell code nested too deep to check";
 const UNREADABLE: &str = "shell code too nested or ambiguous to check";
@@ -58,7 +62,9 @@ const COMPUTED: &str = "an expansion may name another command";
 const ZSH: &str = "zsh code may run commands in forms too unclear to check";
 
 /// How names in `/dev/` that are not disks start.
-const DISKLESS_DEV: &[&str] = &["shm/", "tcp/", "udp/", "fd/", "pts/", "tty", "serial/"];
+const DISKLESS_DEV: &[&str] = &[
+    "shm/", "tcp/", "udp/", "fd/", "pts/", "tty", "cu.", "serial/",
+];
 
 /// Whether `raw` starts with an expansion, whose text its value lacks.
 fn starts_with_expansion(raw: &str) -> bool {
@@ -227,17 +233,24 @@ pub(in crate::approval) struct Lines {
 /// cannot be read.
 pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'static str> {
     let mut out = Lines::default();
-    read(command, 0, false, &mut out)?;
+    read(command, 0, false, false, &mut out)?;
     Ok(out)
 }
 
-fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
+fn read(
+    text: &str,
+    depth: usize,
+    fish: bool,
+    asks_unread: bool,
+    out: &mut Lines,
+) -> Result<(), &'static str> {
     let tokens = complete_tokens(text, fish).ok_or(UNREADABLE)?;
     let mut reader = Reader {
         text,
         tokens: &tokens,
         depth,
         fish,
+        asks_unread,
         out,
         shell_heredocs: Vec::new(),
     };
@@ -260,7 +273,7 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
                 let inner = std::mem::replace(&mut current, outer.pop().unwrap_or_default());
                 reader.close_frame(&mut current, &inner)?;
             }
-            Token::Opaque if in_backtick(&current, &outer) => return Err(BACKTICKS),
+            Token::Opaque if in_backtick(&current, &outer) => reader.unread(BACKTICKS)?,
             Token::Body {
                 start,
                 end,
@@ -275,7 +288,9 @@ fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'s
                     if *computed {
                         reader.out.ask.get_or_insert(COMPUTED);
                     }
+                    let asks_unread = std::mem::replace(&mut reader.asks_unread, true);
                     reader.read_carrier(&text[*start..*end], is_fish)?;
+                    reader.asks_unread = asks_unread;
                 }
             }
             Token::Opaque => {}
@@ -302,17 +317,29 @@ struct Reader<'a> {
     tokens: &'a [Token],
     depth: usize,
     fish: bool,
+    /// Text that cannot be read asks instead of being refused.
+    asks_unread: bool,
     out: &'a mut Lines,
     /// `(heredoc_operator_offset, is_fish)` for here-documents fed to a shell command.
     shell_heredocs: Vec<(usize, bool)>,
 }
 
 impl Reader<'_> {
+    /// Refuses text that cannot be read for `reason`, or asks about it.
+    fn unread(&mut self, reason: &'static str) -> Result<(), &'static str> {
+        if !self.asks_unread {
+            return Err(reason);
+        }
+        self.out.ask.get_or_insert(reason);
+        Ok(())
+    }
+
     fn read_carrier(&mut self, code: &str, fish: bool) -> Result<(), &'static str> {
         if self.depth == MAX_CARRIER_DEPTH {
-            return Err(TOO_DEEP);
+            return self.unread(TOO_DEEP);
         }
-        read(code, self.depth + 1, fish, self.out)
+        read(code, self.depth + 1, fish, self.asks_unread, self.out)
+            .or_else(|reason| self.unread(reason))
     }
 
     fn handle_word<'t>(&mut self, word: &'t Word, current: &mut Simple<'t>) {
@@ -448,27 +475,56 @@ impl Reader<'_> {
             return Ok(());
         }
         let mut commands = Vec::new();
-        let result = program(self.text, words, &mut commands)?;
+        let result = program(self.text, words, &mut commands);
+        let value_wrapper = commands
+            .iter()
+            .copied()
+            .find(|&at| is_value_wrapper(self.text, words[at]));
+        if value_wrapper.is_some_and(|at| expands(&words[commands[0]..=at])) {
+            self.unread(EXPANDED)?;
+        }
+        if let Some(at) = value_wrapper {
+            // Its value may be missing, so that the program passes for it (`timeout $T rm`),
+            // and only its backslashes show `.\format` to be a path: the words after it
+            // are read as arguments too.
+            let known = &commands[..commands.partition_point(|&command| command <= at)];
+            for from in [0, at] {
+                let line = line(self.text, words, from, known, &(0..0));
+                self.out.lines.push(line);
+            }
+        }
+        let asks_unread = self.asks_unread;
+        self.asks_unread |= value_wrapper.is_some();
+        let read = self.add_program(words, heredocs, &commands, result);
+        self.asks_unread = asks_unread;
+        read
+    }
+
+    /// As [`Self::add_command`], from what [`program`] found in `words`.
+    fn add_program(
+        &mut self,
+        words: &[&Word],
+        heredocs: &[usize],
+        commands: &[usize],
+        result: Result<ProgramResult, &'static str>,
+    ) -> Result<(), &'static str> {
+        let result = result.or_else(|reason| {
+            self.unread(reason).map(|()| ProgramResult {
+                start: None,
+                check_end: words.len(),
+                carrier: Vec::new(),
+            })
+        })?;
         let end = result.check_end;
         let first = commands.first().copied().unwrap_or(end);
         if expands(&words[first..end]) {
-            return Err(EXPANDED);
+            self.unread(EXPANDED)?;
         }
-        if (first..end).any(|at| may_name_command(self.text, words, &commands, at)) {
+        if (first..end).any(|at| may_name_command(self.text, words, commands, at)) {
             self.out.ask.get_or_insert(COMPUTED);
         }
         let dequoted = dequoted(words, result.start);
-        let line = |from: usize| {
-            words[from..]
-                .iter()
-                .zip(from..)
-                .map(|(word, at)| {
-                    let command = commands.contains(&at);
-                    render(self.text, word, command, dequoted.contains(&at))
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        let line = |from| line(self.text, words, from, commands, &dequoted);
         self.out.lines.push(line(0));
         for code in &result.carrier {
             self.read_carrier(code, false)?;
@@ -494,7 +550,7 @@ impl Reader<'_> {
 
     fn scan_eval(&mut self, args: &[&Word]) -> Result<(), &'static str> {
         if expands(args) {
-            return Err(EXPANDED);
+            self.unread(EXPANDED)?;
         }
         if args.iter().any(|word| word.computed) {
             self.out.ask.get_or_insert(COMPUTED);
@@ -534,7 +590,7 @@ impl Reader<'_> {
             }
         }
         if expands(&args[..check_end]) {
-            return Err(EXPANDED);
+            self.unread(EXPANDED)?;
         }
         // An expansion may be the code itself (`sh -c "$cmd"`) or options that
         // carry it (`sh $opts`), whose text is not known until the shell runs. A

@@ -918,6 +918,14 @@ fn environment_bypasses_host_guards(environment: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(environment))
 }
 
+/// Whether recoverable dangers run without a question.
+fn bypasses_questions(
+    yolo_mode: bool,
+    authority: &hermes_core::authority::ExecutionAuthority,
+) -> bool {
+    (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve()
+}
+
 fn delete_without_where(command: &str) -> bool {
     DELETE_FROM.is_match(command) && !command.to_ascii_lowercase().contains(" where ")
 }
@@ -932,11 +940,13 @@ fn is_fork_bomb(command: &str) -> bool {
 /// A raw match keeps its own reason when the lines cannot be read.
 fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'static str> {
     let sudo = sudo_password_configured;
-    hardline_text_reason(command, sudo, &HARDLINE_STOP_SYSTEM).or_else(|| {
+    hardline_text_reason(command, sudo, &HARDLINE_STOP_SYSTEM, &SUDO_STDIN_GUARD).or_else(|| {
         pipe_shell::command_lines::command_lines(command).map_or_else(Some, |read| {
             read.lines
                 .iter()
-                .find_map(|line| hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE))
+                .find_map(|line| {
+                    hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE, &SUDO_STDIN_LINE)
+                })
                 .or_else(|| {
                     read.commands
                         .iter()
@@ -946,18 +956,19 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
     })
 }
 
-/// Whether the commands in `text` can be read; if not, the checks refuse it or ask.
-pub(crate) fn is_readable_shell(text: &str) -> bool {
-    use hermes_core::authority::TargetDescriptor::WinFloorUnparsedCommand;
-    pipe_shell::command_lines::command_lines(text).is_ok()
-        && detect_windows_dangerous_command(text)
-            .is_none_or(|(target, _)| target != WinFloorUnparsedCommand)
+/// Whether to judge `text`, which may be shell code, whole and whether to judge its lines.
+/// It is 1 of the 2, or both where a command is a danger and another is unclear.
+pub(crate) fn shell_readings(text: &str) -> (bool, bool) {
+    let (clear, danger) = authority_guards::reads_as_commands(text);
+    let whole = (clear || danger) && pipe_shell::command_lines::command_lines(text).is_ok();
+    (whole, !(whole && clear))
 }
 
 fn hardline_text_reason(
     command: &str,
     sudo_password_configured: bool,
     stop_system: &Regex,
+    sudo_stdin: &Regex,
 ) -> Option<&'static str> {
     let normalized = collapse_command(command);
     if HARDLINE_RM_PROTECTED_PATH.is_match(&normalized) {
@@ -987,7 +998,7 @@ fn hardline_text_reason(
     if matches_stop_system(stop_system, &normalized) {
         return Some("host shutdown/reboot/halt");
     }
-    if !sudo_password_configured && SUDO_STDIN_GUARD.is_match(&normalized) {
+    if !sudo_password_configured && sudo_stdin.is_match(&normalized) {
         return Some("sudo stdin/askpass requires an explicit configured password");
     }
     None
@@ -1592,7 +1603,7 @@ impl ApprovalManager {
         if authority_guards::detect_windows_dangerous_command(command).is_some() {
             return ApprovalDecision::RequiresConfirmation;
         }
-        self.evaluate_confirmation_patterns(command)
+        self.evaluate_confirmation_patterns(command, true)
     }
 
     fn matches_denied_patterns(&self, command: &str) -> bool {
@@ -1614,12 +1625,13 @@ impl ApprovalManager {
             })
     }
 
-    fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
+    /// `ask_unclear`: ask too when the lines read may not show every command.
+    fn evaluate_confirmation_patterns(&self, command: &str, ask_unclear: bool) -> ApprovalDecision {
         let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
         if pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || read.ask.is_some()
+            || (ask_unclear && read.ask.is_some())
             || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
             || read
                 .partial
@@ -1637,7 +1649,10 @@ impl ApprovalManager {
         let whole = lines.filter(|(at, _)| !read.partial.contains(at));
         for text in std::iter::once(command).chain(whole.map(|(_, line)| line.as_str())) {
             let normalized = collapse_command(text);
-            if delete_without_where(&normalized) {
+            // SQL on lines of its own, where only `command` shows the `WHERE` of the next line.
+            let first = normalized.split_whitespace().next();
+            let sql = text != command && first.is_some_and(|w| w.eq_ignore_ascii_case("delete"));
+            if !sql && delete_without_where(&normalized) {
                 return ApprovalDecision::RequiresConfirmation;
             }
             for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
@@ -1696,9 +1711,7 @@ impl ApprovalManager {
         }
 
         let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        let bypass_authorized =
-            (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve();
-        if bypass_authorized && windows_floor_hit.is_none() {
+        if bypasses_questions(yolo_mode, authority) && windows_floor_hit.is_none() {
             if authority_guards::record_protected_approval(
                 Some(authority),
                 sink,
@@ -1718,11 +1731,12 @@ impl ApprovalManager {
             return ApprovalDecision::RequiresConfirmation;
         }
 
-        self.evaluate_confirmation_patterns(command)
+        self.evaluate_confirmation_patterns(command, true)
     }
 
     /// As [`Self::check_approval_with_authority`], for text that need not read as shell: each line
-    /// counts as a command, and one that cannot be read asks only if `ask_unread`.
+    /// counts as a command, and one that cannot be read asks only if `ask_unread`. Lines are not
+    /// read as a POSIX shell does, as `(git push now waits)` may be prose.
     pub(crate) fn check_lines_with_authority(
         &self,
         text: &str,
@@ -1736,17 +1750,19 @@ impl ApprovalManager {
         let sink = self.decision_sink.as_deref();
         let mut strictest = ApprovalDecision::Approved;
         for line in text.lines() {
-            if hardline_text_reason(line, sudo_password_configured, &HARDLINE_STOP_SYSTEM).is_some()
+            let sudo = sudo_password_configured;
+            if hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM, &SUDO_STDIN_GUARD).is_some()
             {
                 return ApprovalDecision::Denied;
             }
-            let ship_code = authority_guards::detect_ship_code_command(line)
+            let ship_code = authority_guards::detect_ship_code(line, false)
                 // The Windows check below decides on a line that cannot be read.
                 .filter(|(target, _)| *target != TargetDescriptor::ShipCodeUnparsedWrapper)
                 .filter(|_| unattended);
-            let windows = detect_windows_dangerous_command(line).filter(|(target, _)| {
-                ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
-            });
+            let windows =
+                authority_guards::detect_windows_floor(line, false).filter(|(target, _)| {
+                    ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
+                });
             if ship_code.is_none() && windows.is_none() {
                 continue;
             }

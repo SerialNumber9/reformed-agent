@@ -369,6 +369,7 @@ fn only_the_qq_media_host_may_be_at_a_benchmark_address() {
             ("Multimedia.NT.qq.com.cn", vec!["198.18.0.23"], true),
             (QQ_MULTIMEDIA_HOST, vec!["93.184.216.34"], true),
             (QQ_MULTIMEDIA_HOST, vec!["198.18.0.23", "10.0.0.1"], false),
+            (QQ_MULTIMEDIA_HOST, vec![], false),
             ("a.multimedia.nt.qq.com.cn", vec!["198.18.0.23"], false),
         ] {
             let found: Vec<std::net::SocketAddr> = found

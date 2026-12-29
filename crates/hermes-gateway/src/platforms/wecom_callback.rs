@@ -859,10 +859,7 @@ async fn handle_callback_request(
                 return Ok(());
             }
             if s.len() >= WECOM_CALLBACK_MAX_SEEN_ENTRIES {
-                warn!(
-                    remembered = s.len(),
-                    "Refusing a WeCom callback: too many arrived in the last 11 minutes"
-                );
+                warn!("Refusing a WeCom callback: too many arrived in the last 11 minutes");
                 writer
                     .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
                     .await?;

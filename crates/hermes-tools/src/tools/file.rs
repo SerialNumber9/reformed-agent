@@ -1373,6 +1373,22 @@ mod tests {
     use super::*;
     use hermes_core::{AgentError, CommandOutput};
 
+    #[test]
+    fn a_search_may_start_at_a_folder_or_a_file_but_not_at_a_credential() {
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["notes.txt", ".env"] {
+            std::fs::write(dir.path().join(name), "a=1").unwrap();
+        }
+        let root = |path: &Path| check_search_root(path, &guard, &safety);
+        assert!(root(dir.path()).unwrap().is_dir());
+        assert!(root(&dir.path().join("notes.txt")).unwrap().is_file());
+        root(&dir.path().join(".env")).unwrap_err();
+        // Another user's home, which only a shell resolves.
+        root(Path::new("~nobody/notes.txt")).unwrap_err();
+    }
+
     /// Counts its writes; optional fixed read payload for oversized-read tests.
     #[derive(Default)]
     struct MockBackend(std::sync::atomic::AtomicUsize, Option<String>);

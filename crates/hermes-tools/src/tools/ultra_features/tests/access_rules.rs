@@ -396,6 +396,35 @@ async fn replacing_words_reports_only_files_that_hold_one() {
     let gone = replace_in_file(clean.clone(), words, "new".into()).await;
     assert_eq!(gone.unwrap(), None);
     assert_eq!(fs::read_to_string(&clean).unwrap(), "fn other() {}\n");
+
+    // A linked file is changed at its resolved path, which starts with `\\?\` on Windows.
+    let resolved = fs::canonicalize(&held).unwrap();
+    let words = vec![Regex::new("new").unwrap()];
+    let changed = replace_in_file(resolved.clone(), words, "one".into()).await;
+    assert_eq!(changed.unwrap().unwrap()["path"], json!(resolved));
+    assert_eq!(
+        fs::read_to_string(&held).unwrap(),
+        "fn one() { one(); one(); }\n"
+    );
+}
+
+#[test]
+fn a_conflict_resource_tells_of_the_files_that_could_not_be_read() {
+    let test = "a_conflict_resource_tells_of_the_files_that_could_not_be_read";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("secret_store.rs"), "").unwrap();
+    // The conflicts are those below the current folder.
+    let before = std::env::current_dir().unwrap();
+    std::env::set_current_dir(tmp.path()).unwrap();
+    let refused = error_text(read_conflict_resource("0"));
+    std::env::set_current_dir(before).unwrap();
+    assert!(
+        refused.ends_with("conflict index 0 not found; files that could not be read: 1"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]

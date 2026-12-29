@@ -349,14 +349,14 @@ impl WeChatAdapter {
         base.validate_token()?;
         let client = delivery::client(&base)?;
         let resolver = crate::media::MediaDnsResolver::with_proxy(&config.proxy);
-        let media = crate::adapter::build(
-            base.proxied_client_builder()?
-                .redirect(reqwest::redirect::Policy::none())
-                .referer(false)
-                .connect_timeout(MAX_MEDIA_TIMEOUT)
-                .timeout(MAX_MEDIA_TIMEOUT)
-                .dns_resolver(Arc::new(resolver)),
-        )?;
+        let media = base
+            .proxied_client_builder()?
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .connect_timeout(MAX_MEDIA_TIMEOUT)
+            .timeout(MAX_MEDIA_TIMEOUT)
+            .dns_resolver(Arc::new(resolver));
+        let media = crate::adapter::build(media)?;
         let inner = Arc::new(WeixinInner {
             config,
             client,

@@ -85,6 +85,66 @@ fn a_broken_line_hides_no_earlier_command() {
 }
 
 #[test]
+fn input_is_judged_as_code_only_where_all_of_it_reads_as_code() {
+    const DENIES: Option<&str> = Some("denied by security policy");
+    const ASKS: Option<&str> = Some("Silence is not consent");
+    without_approval_env(|| {
+        for (command, stdin, expected) in [
+            (
+                "./import $TARGET",
+                "timeout 5 ./run-*.sh\n'rm' -rf /home",
+                DENIES,
+            ),
+            ("./import $TARGET", "pwsh -File x.ps1 -c foo", DENIES),
+            (
+                "./import $TARGET",
+                "pwsh -File x.ps1 -c foo\n'rm' \\\n-rf /home",
+                DENIES,
+            ),
+            (
+                "gh pr create --title \"$TITLE\" --body-file -",
+                "The worker doesn't exit\nHandle signals (shutdown now waits)\n\
+                 | reboot | restarts the host |\n1) reboot the host\nSave & shutdown cleanly\n\
+                 then reboot the machine.\n- reboot now works\n`--json` too\n",
+                None,
+            ),
+            (
+                "psql \"$DATABASE_URL\"",
+                "SELECT count(*) FROM sessions;\nDELETE FROM sessions\nWHERE expires_at < now();",
+                None,
+            ),
+            (
+                "psql \"$DATABASE_URL\"",
+                "DELETE FROM sessions\nWHERE expires_at < 5;",
+                None,
+            ),
+            ("psql \"$DATABASE_URL\"", "DELETE FROM sessions", ASKS),
+            ("pwsh", "pwsh -File x.ps1 -c foo\n'rm' -rf /home", DENIES),
+            (
+                "pwsh",
+                "cd C:\\\nreboot\npowershell -enco ZQ==\npwsh -File x.ps1",
+                DENIES,
+            ),
+        ] {
+            let backend = Arc::new(Recorder::default());
+            let handler = TerminalHandler::new(backend.clone());
+            let result = run(&handler, json!({"command": command, "stdin_data": stdin}));
+            match expected {
+                Some(expected) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(expected), "{command}: {stdin}: {error}");
+                    assert!(backend.ran().is_empty(), "{command}: {stdin}");
+                }
+                None => {
+                    result.unwrap();
+                    assert_eq!(backend.ran(), [format!("{command}|{stdin}")]);
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn input_that_replays_history_is_refused() {
     without_approval_env(|| {
         for input in ["!!", "fc -s"] {
@@ -140,7 +200,7 @@ fn background_process_output_is_redacted() {
 
 #[test]
 fn stdin_as_judged_keeps_readable_shell_as_shell() {
-    assert!(is_readable_shell("echo hi"));
+    assert_eq!(shell_readings("echo hi"), (true, false));
     assert!(matches!(
         stdin_as_judged(StdinUse::MaybeShell, "echo hi").first(),
         Some(Judged::Shell(_))

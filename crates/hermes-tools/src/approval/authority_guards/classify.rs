@@ -3,7 +3,7 @@
 
 use hermes_core::authority::TargetDescriptor;
 
-use super::flags::{is_powershell_flag, package_publish_subcommand};
+use super::flags::{has_encoded_command, package_publish_subcommand};
 use super::{is_env_assignment, normalize_exe, strip_wrapper_prefix};
 
 fn git_subcommand(tokens: &[String]) -> Option<String> {
@@ -274,12 +274,7 @@ pub(super) fn classify_windows_floor_tokens(
             "Windows system shutdown or reboot command",
         ));
     }
-    if matches!(exe.as_str(), "powershell" | "pwsh")
-        && lower
-            .iter()
-            .skip(1)
-            .any(|t| is_powershell_flag(t, "encodedcommand") || is_powershell_flag(t, "ec"))
-    {
+    if matches!(exe.as_str(), "powershell" | "pwsh") && has_encoded_command(&lower) {
         return Some((
             TargetDescriptor::WinFloorEncodedPowershell,
             "encoded PowerShell command execution",

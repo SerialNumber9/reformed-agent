@@ -177,21 +177,24 @@ pub(super) struct ProgramResult {
 /// Wrappers whose number or mode is often a variable (`timeout "$T" make`).
 const VALUE_WRAPPERS: &[&str] = &["nice", "timeout", "stdbuf", "ionice"];
 
+/// Whether the command word `word` is one of `VALUE_WRAPPERS`.
+pub(super) fn is_value_wrapper(text: &str, word: &Word) -> bool {
+    CommandName::new(&text[word.start..word.end], &word.value).is(VALUE_WRAPPERS)
+}
+
 /// Whether an expansion in `words[at]` may name a command. `commands` holds the
 /// words [`program`] recorded. As a value of `VALUE_WRAPPERS` one in double quotes
 /// cannot: it stays 1 word unless it is or names a list (`"$@"`, `"${a[@]}"`, `"${!x}"`).
 pub(super) fn may_name_command(text: &str, words: &[&Word], commands: &[usize], at: usize) -> bool {
-    let raw = |at: usize| &text[words[at].start..words[at].end];
-    let one_word = raw(at)
+    let one_word = text[words[at].start..words[at].end]
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
         .is_some_and(|inner| !inner.contains(['"', '@', '!']));
-    let owner = commands.iter().rfind(|&&command| command <= at);
-    let value = owner.is_some_and(|&owner| {
-        let name = CommandName::new(raw(owner), &words[owner].value);
-        owner != at && name.is(VALUE_WRAPPERS)
-    });
-    words[at].computed && !(one_word && value)
+    let value = || {
+        let owner = commands[..commands.partition_point(|&command| command <= at)].last();
+        owner.is_some_and(|&owner| owner != at && is_value_wrapper(text, words[owner]))
+    };
+    words[at].computed && !(one_word && value())
 }
 
 fn long_prefix(list: &[&str], name: &str) -> bool {

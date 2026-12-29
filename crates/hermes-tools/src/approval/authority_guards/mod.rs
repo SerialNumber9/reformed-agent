@@ -16,7 +16,7 @@ use classify::{
     classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
     strip_heredoc_bodies,
 };
-use flags::{is_powershell_command, is_powershell_flag};
+use flags::{before_script, is_powershell_command, is_powershell_file, is_powershell_flag};
 
 use super::pipe_shell::command_lines::{command_lines, shell_code};
 use super::CommandGuardResult;
@@ -43,6 +43,14 @@ pub(super) fn is_env_assignment(tok: &str) -> bool {
         return false;
     };
     !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Whether it is clear where the commands in `text` start and end, and whether 1 of them is a
+/// danger already.
+pub(super) fn reads_as_commands(text: &str) -> (bool, bool) {
+    let mut tree = ParsedCommandTree::default();
+    collect_command_tree(text, 0, &mut tree);
+    (!tree.uncertain, tree.windows_danger().is_some())
 }
 
 /// Splits a script into statements (`;`, `\n`, `&&`, `||`), each statement into pipeline
@@ -197,10 +205,31 @@ pub(super) fn strip_wrapper_prefix<'a>(
     }
 }
 
+#[derive(Default)]
 struct ParsedCommandTree {
     invocations: Vec<Vec<String>>,
     pipelines: Vec<Vec<Vec<String>>>,
+    /// Where a command starts or ends is unclear.
     uncertain: bool,
+    /// Every command was found, but not all the code that 1 of them runs.
+    unread_code: bool,
+}
+
+impl ParsedCommandTree {
+    /// Runs `read` on code whose own faults leave the commands around it clear.
+    fn read_code(&mut self, read: impl FnOnce(&mut Self)) {
+        let uncertain = std::mem::take(&mut self.uncertain);
+        read(self);
+        self.unread_code |= std::mem::replace(&mut self.uncertain, uncertain);
+    }
+
+    fn windows_danger(&self) -> Option<(TargetDescriptor, &'static str)> {
+        let mut pipelines = self.pipelines.iter();
+        let mut invocations = self.invocations.iter();
+        pipelines
+            .find_map(|pipeline| classify_pipeline_fetch_then_run(pipeline))
+            .or_else(|| invocations.find_map(|tokens| classify_windows_floor_tokens(tokens)))
+    }
 }
 
 fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree) {
@@ -240,7 +269,7 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
         // Options may stand between `-c` and its code (`bash -c -- 'cmd'`).
         let args: Vec<&str> = slice[1..].iter().map(String::as_str).collect();
         if let (Some(code), _, _) = shell_code(&args) {
-            collect_command_tree(code, depth + 1, tree);
+            tree.read_code(|tree| collect_command_tree(code, depth + 1, tree));
         }
     } else if exe == "cmd" {
         if let Some(pos) = slice
@@ -259,25 +288,30 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
         }
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
         // The words after `-File` belong to a script, which is not read.
-        let first = slice
-            .iter()
-            .find(|t| is_powershell_command(t) || is_powershell_flag(t, "file"));
-        if first.is_some_and(|t| !is_powershell_command(t)) {
-            tree.uncertain = true;
+        let host = before_script(slice);
+        let first = slice.iter().enumerate().find(|&(at, t)| {
+            is_powershell_command(t)
+                || is_powershell_file(t)
+                || (at < host.len() && is_powershell_flag(t, "file"))
+        });
+        let named = slice.iter().position(|t| is_powershell_command(t));
+        if first.is_some_and(|(_, t)| !is_powershell_command(t)) {
+            tree.unread_code = true;
+            tree.uncertain |= named.is_none() && slice[1..].iter().any(|t| is_powershell_file(t));
         }
+        let read = |pos: usize, tree: &mut ParsedCommandTree| match &slice[pos + 1..] {
+            [] => tree.uncertain = true,
+            [code] => collect_command_tree(code, depth + 1, tree),
+            words => process_tokens(words, depth + 1, tree),
+        };
+        if let Some(pos) = named {
+            read(pos, tree);
+        }
+        // An abbreviation may also be another option's value (`-wd /co -c code`).
         let abbreviated =
             |t: &String| is_powershell_flag(t, "commandwithargs") || is_powershell_flag(t, "cwa");
-        // An abbreviation may also be another option's value (`-wd /co -c code`).
-        let named = slice.iter().position(|t| is_powershell_command(t));
-        for pos in [named, slice.iter().position(abbreviated)]
-            .into_iter()
-            .flatten()
-        {
-            match &slice[pos + 1..] {
-                [] => tree.uncertain = true,
-                [code] => collect_command_tree(code, depth + 1, tree),
-                words => process_tokens(words, depth + 1, tree),
-            }
+        if let Some(pos) = host.iter().position(abbreviated) {
+            tree.read_code(|tree| read(pos, tree));
         }
     }
 }
@@ -326,13 +360,17 @@ fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) -> bool {
 /// Detects ship-code commands across token-preserving wrappers and statements.
 /// Fails closed on unclosed quotes, unsupported wrapper flags, or exceeded depth.
 pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
-    let mut tree = ParsedCommandTree {
-        invocations: Vec::new(),
-        pipelines: Vec::new(),
-        uncertain: false,
-    };
+    detect_ship_code(command, true)
+}
+
+/// As [`detect_ship_code_command`], reading `command` as a POSIX shell does too only if `posix`.
+pub(super) fn detect_ship_code(
+    command: &str,
+    posix: bool,
+) -> Option<(TargetDescriptor, &'static str)> {
+    let mut tree = ParsedCommandTree::default();
     collect_command_tree(command, 0, &mut tree);
-    if !collect_posix_commands(command, &mut tree) {
+    if posix && !collect_posix_commands(command, &mut tree) {
         tree.uncertain = true;
     }
     if let Some(hit) = tree
@@ -342,7 +380,7 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
     {
         return Some(hit);
     }
-    if tree.uncertain {
+    if tree.uncertain || tree.unread_code {
         return Some((
             TargetDescriptor::ShipCodeUnparsedWrapper,
             "unparsed or deeply nested shell wrapper refused fail-closed",
@@ -354,26 +392,24 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
 /// Detects Windows destructive approval-floor patterns recursively across parsed pipelines,
 /// token-preserving wrappers, aliases, and paths. Fails closed on uncertain syntax.
 pub fn detect_windows_dangerous_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
-    let mut tree = ParsedCommandTree {
-        invocations: Vec::new(),
-        pipelines: Vec::new(),
-        uncertain: false,
-    };
+    detect_windows_floor(command, true)
+}
+
+/// As [`detect_windows_dangerous_command`], reading `command` as a POSIX shell does too only if
+/// `posix`.
+pub(super) fn detect_windows_floor(
+    command: &str,
+    posix: bool,
+) -> Option<(TargetDescriptor, &'static str)> {
+    let mut tree = ParsedCommandTree::default();
     collect_command_tree(command, 0, &mut tree);
-    collect_posix_commands(command, &mut tree);
-    for pipeline in &tree.pipelines {
-        if let Some(hit) = classify_pipeline_fetch_then_run(pipeline) {
-            return Some(hit);
-        }
+    if posix {
+        collect_posix_commands(command, &mut tree);
     }
-    if let Some(hit) = tree
-        .invocations
-        .iter()
-        .find_map(|tokens| classify_windows_floor_tokens(tokens))
-    {
+    if let Some(hit) = tree.windows_danger() {
         return Some(hit);
     }
-    if tree.uncertain {
+    if tree.uncertain || tree.unread_code {
         return Some((
             TargetDescriptor::WinFloorUnparsedCommand,
             "unparsed or ambiguous shell wrapper requires confirmation",

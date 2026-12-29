@@ -959,14 +959,8 @@ fn read_unseen_imap_messages_with_cap(
     let mut msg_ids: Vec<String> = Vec::new();
     for part in &search_resp {
         if let ImapResponsePart::Line(line) = part {
-            if line.starts_with("* SEARCH") {
-                let ids: Vec<String> = line
-                    .trim_start_matches("* SEARCH")
-                    .split_whitespace()
-                    .map(|s| s.to_string())
-                    .collect();
-                msg_ids.extend(ids);
-            }
+            let found = line.strip_prefix("* SEARCH").unwrap_or_default();
+            msg_ids.extend(found.split_whitespace().map(str::to_owned));
         }
     }
 

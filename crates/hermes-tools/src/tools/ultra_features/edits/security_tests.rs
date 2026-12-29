@@ -465,6 +465,31 @@ async fn conflict_backup_and_hash_edit_refuse_symlinks() {
     let guard = HostReadGuard::new();
     let conflicts = find_conflicts(&guard, &link_edit).expect("skip symlink");
     assert!(conflicts.is_empty());
+    assert_eq!(guard.skipped.take(), BTreeSet::from([link_edit]));
+}
+
+#[tokio::test]
+async fn an_unknown_conflict_index_tells_of_the_files_that_could_not_be_read() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let conflict = "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n";
+    for (file, told) in [
+        ("merge.rs", ""),
+        ("secret_store.rs", "; files that could not be read: 1"),
+    ] {
+        fs::write(tmp.path().join(file), conflict).expect("write conflict");
+        for action in ["read", "resolve"] {
+            let params =
+                json!({"action": action, "path": tmp.path(), "index": 1, "choice": "ours"});
+            let err = resolve_conflict(params).await.expect_err("no such index");
+            let expected = format!("Tool not found: conflict index 1 not found{told}");
+            assert_eq!(err.to_string(), expected, "{action}");
+        }
+    }
+    let read = json!({"action": "read", "path": tmp.path(), "index": 0});
+    let read = resolve_conflict(read).await.expect("the readable conflict");
+    let read: Value = serde_json::from_str(&read).expect("json");
+    assert_eq!(read["path"], json!(tmp.path().join("merge.rs")));
+    assert_eq!(read["ours"], "left");
 }
 
 #[cfg(unix)]

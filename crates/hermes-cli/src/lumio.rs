@@ -810,19 +810,34 @@ mod tests {
             assert!(files.next().is_none(), "{token:?}");
         }
 
+        // The provider works from .env, so it stays set up when only lumio.json cannot be written.
+        let config = dir.path().join("config.yaml");
+        let blocked = dir.path().join("lumio.json");
+        std::fs::create_dir_all(blocked.join("full")).unwrap();
+        let err = store_login("tok-secret", "alice", "model-x").unwrap_err();
+        assert!(err.to_string().contains("lumio.json"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".env")).unwrap(),
+            "LUMIO_API_KEY=tok-secret\n"
+        );
+        let written = std::fs::read_to_string(&config).unwrap();
+        assert!(written.contains("default: model-x"), "{written}");
+        std::fs::remove_dir_all(&blocked).unwrap();
+
         store_login("tok-secret", "alice", "model-x").unwrap();
         assert_eq!(load_token().unwrap().token, "tok-secret");
 
-        // A config.yaml with a second name is written, and keeps its access.
-        let config = dir.path().join("config.yaml");
+        // A config.yaml with a second name is replaced, not written in place, and keeps its access.
+        let other = dir.path().join("config.other");
         std::fs::write(&config, "theme: dark\n").unwrap();
-        std::fs::hard_link(&config, dir.path().join("config.other")).unwrap();
+        std::fs::hard_link(&config, &other).unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644))
             .unwrap();
         configure_provider("tok-secret", "model-x").unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
         assert!(written.contains("provider: lumio"), "{written}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "theme: dark\n");
 
         #[cfg(unix)]
         {

@@ -418,6 +418,8 @@ fn test_format_requires_confirmation_only_for_a_drive_or_device() {
         "format.exe e:",
         "cmd /c format d:",
         r"C:\Windows\System32\format.com D:",
+        r"timeout 5 C:\Windows\System32\format.com D:",
+        r"timeout 5 '..\Format' D:",
         "echo ok; format d:",
         "echo ok\nformat d:",
         "nvme format /dev/nvme0n1",

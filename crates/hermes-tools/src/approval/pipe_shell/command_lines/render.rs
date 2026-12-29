@@ -24,7 +24,6 @@ const PLAIN_ARGS: &[&str] = &[
     "cp",
     "mv",
     "install",
-    "sed",
     "killall",
 ];
 
@@ -45,8 +44,24 @@ pub(in crate::approval) fn git_subcommand_at<'w>(
     })
 }
 
+/// Where the files of the sed at `at` start: past its scripts, as `'/etc/d'` is no path.
+fn sed_files_at(words: &[&Word], at: usize) -> usize {
+    let takes_script = |word: &str| {
+        let group = word.starts_with('-') && !word.starts_with("--") && !word.contains('i');
+        matches!(word, "--expression" | "--file") || group && word.ends_with(['e', 'f'])
+    };
+    let args = at + 1..words.len();
+    let after_options = args.clone().rfind(|&i| takes_script(&words[i].value));
+    let after_options = after_options.map(|i| i + 2);
+    let mut operands = args.filter(|&i| !words[i].value.starts_with('-'));
+    // The empty word is the suffix of BSD's `-i ''`.
+    let first = operands.find(|&i| !words[i].value.is_empty());
+    let end = after_options.or(first.map(|i| i + 1));
+    end.map_or(words.len(), |end| end.min(words.len()))
+}
+
 /// Which `words` lose their quotes when plain, besides commands and options:
-/// git's subcommand, or every argument of a program in `PLAIN_ARGS`.
+/// git's subcommand, sed's files or every argument of a program in `PLAIN_ARGS`.
 pub(super) fn dequoted(words: &[&Word], start: Option<usize>) -> Range<usize> {
     let Some(at) = start.filter(|&at| !words[at].computed) else {
         return 0..0;
@@ -56,6 +71,9 @@ pub(super) fn dequoted(words: &[&Word], start: Option<usize>) -> Range<usize> {
         let values = words[at..].iter().map(|word| word.value.as_str());
         return git_subcommand_at(values).map_or(0..0, |sub| at + sub..at + sub + 1);
     }
+    if program == "sed" {
+        return sed_files_at(words, at)..words.len();
+    }
     if PLAIN_ARGS.contains(&program.as_str()) {
         return at..words.len();
     }
@@ -64,7 +82,8 @@ pub(super) fn dequoted(words: &[&Word], start: Option<usize>) -> Range<usize> {
 
 /// The word as the shell passes it when it is a command, option or `dequoted`
 /// word of plain characters, a command without its directory; else as written.
-pub(super) fn render<'a>(text: &'a str, word: &'a Word, command: bool, dequoted: bool) -> &'a str {
+fn render<'a>(text: &'a str, word: &'a Word, command: bool, dequoted: bool) -> &'a str {
+    let written = &text[word.start..word.end];
     let plain = !word.computed
         && !word.value.is_empty()
         && word
@@ -77,6 +96,26 @@ pub(super) fn render<'a>(text: &'a str, word: &'a Word, command: bool, dequoted:
             .rsplit_once('/')
             .map_or(word.value.as_str(), |(_, name)| name),
         (true, false) if word.value.starts_with('-') || dequoted => &word.value,
-        _ => &text[word.start..word.end],
+        _ => written,
     }
+}
+
+/// The line that `words` make from `from` on. `commands` holds, in order, where
+/// the wrappers and the program stand.
+pub(super) fn line(
+    text: &str,
+    words: &[&Word],
+    from: usize,
+    commands: &[usize],
+    dequoted: &Range<usize>,
+) -> String {
+    words[from..]
+        .iter()
+        .zip(from..)
+        .map(|(word, at)| {
+            let command = commands.binary_search(&at).is_ok();
+            render(text, word, command, dequoted.contains(&at))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
