@@ -426,15 +426,19 @@ async fn schema_cleaning_changes_only_text_for_a_reader() {
         make_managed_client("docs", client, &registry),
     );
 
+    let schema = |name: &str| {
+        let names = std::collections::HashSet::from([name.to_string()]);
+        registry.get_definitions_for_names(&names).remove(0)
+    };
     let search = registry.get_tool("mcp_docs_search").expect("search");
-    assert_eq!(search.schema.description, "Find docs");
+    assert_eq!(schema("mcp_docs_search").description, "Find docs");
     assert_eq!(search.description, "MCP tool 'search' from server 'docs'");
     assert_eq!(
-        serde_json::to_value(&search.schema.parameters).unwrap(),
+        serde_json::to_value(schema("mcp_docs_search").parameters).unwrap(),
         cleaned
     );
     // Without a description of its own, a tool gets the summary.
     let lookup = registry.get_tool("mcp_docs_look_up").expect("lookup");
     assert_eq!(lookup.description, "MCP tool 'lookup' from server 'docs'");
-    assert_eq!(lookup.schema.description, lookup.description);
+    assert_eq!(schema("mcp_docs_look_up").description, lookup.description);
 }

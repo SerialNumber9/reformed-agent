@@ -1777,13 +1777,13 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "needle").unwrap();
         }
-        let mut roots = vec![home.clone(), home.join("skills").join("..")];
+        let roots = vec![home.clone(), home.join("skills").join("..")];
         #[cfg(unix)]
-        {
+        let roots = {
             let link = tmp.path().join("link");
             std::os::unix::fs::symlink(&home, &link).unwrap();
-            roots.push(link);
-        }
+            [roots, vec![link]].concat()
+        };
         let vars = [
             ("HERMES_HOME", Some(home.as_path())),
             ("REFORMED_AGENT_HOME", None),
