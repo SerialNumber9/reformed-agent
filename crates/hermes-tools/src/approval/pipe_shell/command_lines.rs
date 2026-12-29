@@ -547,11 +547,7 @@ impl Reader<'_> {
             return self.scan_eval(&words[at + 1..]);
         }
         if name.is(PIPE_SHELL_NAMES) {
-            let is_fish = name.is(&["fish"]);
-            for &op_at in heredocs {
-                self.shell_heredocs.push((op_at, is_fish));
-            }
-            return self.scan_shell(&name, &words[at + 1..]);
+            return self.scan_shell(&name, &words[at + 1..], heredocs);
         }
         Ok(())
     }
@@ -578,14 +574,24 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn scan_shell(&mut self, name: &CommandName, args: &[&Word]) -> Result<(), &'static str> {
+    fn scan_shell(
+        &mut self,
+        name: &CommandName,
+        args: &[&Word],
+        heredocs: &[usize],
+    ) -> Result<(), &'static str> {
         let is_fish = name.is(&["fish"]);
-        let (codes, check_end) = if is_fish {
+        let (codes, check_end, reads_stdin) = if is_fish {
             fish_code(args)
         } else {
-            let (code, check_end) = shell_code(args);
-            (code.into_iter().collect(), check_end)
+            let (code, check_end, reads_stdin) = shell_code(args);
+            (code.into_iter().collect(), check_end, reads_stdin)
         };
+        if reads_stdin {
+            for &op_at in heredocs {
+                self.shell_heredocs.push((op_at, is_fish));
+            }
+        }
         if expands(&args[..check_end]) {
             return Err(EXPANDED);
         }

@@ -212,7 +212,7 @@ fn register_mcp_tools_in_registry(
             ));
         }
         if let Ok(raw_params) = serde_json::to_value(&schema.parameters) {
-            let sanitized_params = crate::boundary::sanitize_model_value(raw_params);
+            let sanitized_params = sanitize_json_schema_text(raw_params, false);
             if let Ok(sanitized_schema) = serde_json::from_value(sanitized_params) {
                 schema.parameters = sanitized_schema;
             }
@@ -872,6 +872,45 @@ impl McpManager {
                 })
             }
         }
+    }
+}
+
+/// Sanitize only human-readable documentation fields (`description`, `title`,
+/// `$comment`) inside a JSON Schema, preserving property names and
+/// machine-readable values (`enum`, `const`, `default`, `examples`, `pattern`,
+/// `required`).
+fn sanitize_json_schema_text(value: serde_json::Value, in_named_map: bool) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, val) in map {
+                let next_val = if in_named_map {
+                    sanitize_json_schema_text(val, false)
+                } else {
+                    match key.as_str() {
+                        "description" | "title" | "$comment" => match val {
+                            serde_json::Value::String(s) => {
+                                serde_json::Value::String(crate::boundary::sanitize_model_text(&s))
+                            }
+                            other => other,
+                        },
+                        "properties" | "patternProperties" | "$defs" | "definitions"
+                        | "dependentSchemas" => sanitize_json_schema_text(val, true),
+                        "enum" | "const" | "default" | "examples" | "pattern" | "required" => val,
+                        _ => sanitize_json_schema_text(val, false),
+                    }
+                };
+                out.insert(key, next_val);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .into_iter()
+                .map(|item| sanitize_json_schema_text(item, false))
+                .collect(),
+        ),
+        other => other,
     }
 }
 

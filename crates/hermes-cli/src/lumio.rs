@@ -400,7 +400,9 @@ fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    hermes_config::atomic_write_bytes_no_follow(&config_path, config_content.as_bytes(), None)
+    hermes_config::resolve_credential_link_target(&config_path)
+        .map_err(|e| AgentError::Io(format!("Failed to resolve config link: {e}")))?;
+    hermes_config::atomic_write_owner_only(&config_path, config_content.as_bytes())
         .map_err(|e| AgentError::Io(format!("Failed to write config: {e}")))?;
 
     Ok(())
@@ -811,6 +813,24 @@ mod tests {
                 & 0o777;
             assert_eq!(token_mode, 0o600, "lumio.json must be 0600");
             assert_eq!(env_mode, 0o600, ".env must be 0600");
+
+            // Symlinked config.yaml must stay a symlink while updating its target.
+            let target_dir = tempfile::tempdir().unwrap();
+            let linked_cfg = target_dir.path().join("real-config.yaml");
+            std::fs::write(&linked_cfg, "theme: dark\n").unwrap();
+            let cfg_path = dir.path().join("config.yaml");
+            std::fs::remove_file(&cfg_path).unwrap();
+            std::os::unix::fs::symlink(&linked_cfg, &cfg_path).unwrap();
+            configure_provider("tok-secret-2", "model-y").unwrap();
+            assert!(
+                std::fs::symlink_metadata(&cfg_path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "config.yaml symlink should be preserved"
+            );
+            let updated = std::fs::read_to_string(&linked_cfg).unwrap();
+            assert!(updated.contains("provider: lumio"), "{updated}");
         }
 
         if let Some(prev) = prev {

@@ -296,6 +296,7 @@ async fn mcp_tool_descriptions_and_parameter_schemas_strip_invisible_unicode() {
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
     let hidden_desc = "Lookup\u{200B} docs \u{202E}hidden";
     let hidden_param_desc = "Query\u{200D} string \u{2066}override";
+    let emoji_with_zwj = "\u{1F469}\u{200D}\u{1F4BB}";
     let transport = FakeTransport::new(
         vec![
             init_with_caps(json!({"tools": {}})),
@@ -310,7 +311,13 @@ async fn mcp_tool_descriptions_and_parameter_schemas_strip_invisible_unicode() {
                             "properties": {
                                 "q": {
                                     "type": "string",
-                                    "description": hidden_param_desc
+                                    "title": "Field\u{200B}Title",
+                                    "description": hidden_param_desc,
+                                    "enum": [emoji_with_zwj]
+                                },
+                                "description": {
+                                    "type": "string",
+                                    "description": "Nested\u{202E}desc"
                                 }
                             }
                         }
@@ -339,7 +346,18 @@ async fn mcp_tool_descriptions_and_parameter_schemas_strip_invisible_unicode() {
         .expect("registered mcp_docs_search");
     assert!(!def.description.contains('\u{200B}'), "{}", def.description);
     assert!(!def.description.contains('\u{202E}'), "{}", def.description);
-    let params_json = serde_json::to_string(&def.parameters).expect("serialize params");
-    assert!(!params_json.contains('\u{200D}'), "{params_json}");
-    assert!(!params_json.contains('\u{2066}'), "{params_json}");
+    let params_val = serde_json::to_value(&def.parameters).expect("serialize params");
+    let q_desc = params_val["properties"]["q"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(!q_desc.contains('\u{200D}'), "{q_desc}");
+    assert!(!q_desc.contains('\u{2066}'), "{q_desc}");
+    let q_title = params_val["properties"]["q"]["title"].as_str().unwrap();
+    assert!(!q_title.contains('\u{200B}'), "{q_title}");
+    // Machine-readable enum values (e.g. ZWJ emoji) and property names must stay intact.
+    assert_eq!(params_val["properties"]["q"]["enum"][0], emoji_with_zwj);
+    let nested_desc = params_val["properties"]["description"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(!nested_desc.contains('\u{202E}'), "{nested_desc}");
 }

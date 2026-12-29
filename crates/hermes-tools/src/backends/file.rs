@@ -642,6 +642,15 @@ impl ContentMatches {
     }
 }
 
+struct ContentSearchCtx<'a> {
+    re: &'a Regex,
+    file_glob: Option<&'a Regex>,
+    context: usize,
+    fetch_limit: usize,
+    guard: &'a CredentialGuard,
+    safety: &'a hermes_config::file_safety::ReadSafetyGuard,
+}
+
 impl LocalSearchBackend {
     fn search_entry_allowed(
         path: &std::path::Path,
@@ -666,18 +675,15 @@ impl LocalSearchBackend {
         found: &mut ContentMatches,
     ) {
         if let Ok(glob) = file_glob.map(Self::compile_glob).transpose() {
-            Self::search_dir_content_depth_guarded(
+            let ctx = ContentSearchCtx {
                 re,
-                dir,
-                glob.as_ref(),
+                file_glob: glob.as_ref(),
                 context,
                 fetch_limit,
                 guard,
                 safety,
-                found,
-                0,
-            )
-            .await;
+            };
+            Self::search_dir_content_depth_guarded(&ctx, dir, found, 0).await;
         }
     }
 
@@ -693,33 +699,24 @@ impl LocalSearchBackend {
     ) {
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        Self::search_dir_content_depth_guarded(
+        let ctx = ContentSearchCtx {
             re,
-            dir,
             file_glob,
             context,
             fetch_limit,
-            &guard,
-            &safety,
-            found,
-            depth,
-        )
-        .await;
+            guard: &guard,
+            safety: &safety,
+        };
+        Self::search_dir_content_depth_guarded(&ctx, dir, found, depth).await;
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn search_dir_content_depth_guarded(
-        re: &Regex,
+        ctx: &ContentSearchCtx<'_>,
         dir: &std::path::Path,
-        file_glob: Option<&Regex>,
-        context: usize,
-        fetch_limit: usize,
-        guard: &CredentialGuard,
-        safety: &hermes_config::file_safety::ReadSafetyGuard,
         found: &mut ContentMatches,
         depth: u32,
     ) {
-        if found.matches.len() >= fetch_limit || depth >= MAX_SEARCH_DEPTH {
+        if found.matches.len() >= ctx.fetch_limit || depth >= MAX_SEARCH_DEPTH {
             return;
         }
 
@@ -730,7 +727,7 @@ impl LocalSearchBackend {
 
         let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if found.matches.len() >= fetch_limit {
+            if found.matches.len() >= ctx.fetch_limit {
                 break;
             }
 
@@ -753,35 +750,33 @@ impl LocalSearchBackend {
             }
 
             let is_dir = file_type.is_dir();
-            if !Self::search_entry_allowed(&path, is_dir, guard, safety) {
+            if !Self::search_entry_allowed(&path, is_dir, ctx.guard, ctx.safety) {
                 continue;
             }
 
             if is_dir {
                 Box::pin(Self::search_dir_content_depth_guarded(
-                    re,
+                    ctx,
                     &path,
-                    file_glob,
-                    context,
-                    fetch_limit,
-                    guard,
-                    safety,
                     found,
                     depth + 1,
                 ))
                 .await;
             } else if file_type.is_file() {
-                if let Some(glob) = file_glob {
+                if let Some(glob) = ctx.file_glob {
                     if !glob.is_match(name) {
                         continue;
                     }
                 }
 
-                // Read regular non-symlink files within the size cap to avoid device/FIFO hangs.
-                if let Ok(Some(content)) =
-                    read_regular_string_nofollow_bounded(&path, MAX_SEARCH_FILE_BYTES)
+                // Read regular non-symlink files within the size cap off the async worker.
+                let read_path = path.clone();
+                if let Ok(Ok(Some(content))) = tokio::task::spawn_blocking(move || {
+                    read_regular_string_nofollow_bounded(&read_path, MAX_SEARCH_FILE_BYTES)
+                })
+                .await
                 {
-                    found.add_file(&path, &content, re, context, fetch_limit);
+                    found.add_file(&path, &content, ctx.re, ctx.context, ctx.fetch_limit);
                 }
             }
         }

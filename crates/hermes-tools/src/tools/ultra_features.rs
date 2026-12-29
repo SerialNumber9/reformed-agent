@@ -60,6 +60,15 @@ fn read_guarded_local_text(path: &Path, context: &'static str) -> Result<String,
         .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
 }
 
+async fn read_guarded_local_text_async(
+    path: PathBuf,
+    context: &'static str,
+) -> Result<String, ToolError> {
+    tokio::task::spawn_blocking(move || read_guarded_local_text(&path, context))
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
 #[derive(Debug, Clone)]
 pub struct UltraFeatureState {
     root: PathBuf,
@@ -522,7 +531,9 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
         if checked.is_dir() {
             let mut matches = Vec::new();
             for file in collect_text_files(&checked, MAX_SCAN_FILES) {
-                let Ok(content) = read_guarded_local_text(&file, "search resource") else {
+                let Ok(content) =
+                    read_guarded_local_text_async(file.clone(), "search resource").await
+                else {
                     continue;
                 };
                 for (idx, line) in content.lines().enumerate() {
@@ -555,7 +566,11 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
         return fetch_web_resource(uri, WEB_RESOURCE_TIMEOUT).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
-        return read_guarded_local_text(&clean_path(PathBuf::from(path)), "read file resource");
+        return read_guarded_local_text_async(
+            clean_path(PathBuf::from(path)),
+            "read file resource",
+        )
+        .await;
     }
     if let Some(spec) = uri.strip_prefix("pr://") {
         return github_resource("pulls", spec).await;
@@ -578,7 +593,7 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
     if let Some(spec) = uri.strip_prefix("conflict://") {
         return read_conflict_resource(spec);
     }
-    read_guarded_local_text(&clean_path(PathBuf::from(uri)), "read path resource")
+    read_guarded_local_text_async(clean_path(PathBuf::from(uri)), "read path resource").await
 }
 
 /// Checks each address as it is connected to, including that of a host
@@ -1114,23 +1129,44 @@ async fn rename_symbol(path: &Path, params: &Value, apply: bool) -> Result<Strin
     };
     let mut touched = Vec::new();
     for file in files {
-        let Ok(content) = read_guarded_local_text(&file, "read rename file") else {
+        let Ok(content) = read_guarded_local_text_async(file.clone(), "read rename file").await
+        else {
             continue;
         };
         if !re.is_match(&content) {
             continue;
         }
-        let count = re.find_iter(&content).count();
-        let next = re.replace_all(&content, replacement).to_string();
         if apply {
+            let turn = file_edit_lock(&file).await.lock_owned().await;
             hermes_config::tool_guard::check_write(&file)
                 .await
                 .map_err(ToolError::ExecutionFailed)?;
-            CredentialGuard::new().check_write_access(&file, &next)?;
-            hermes_config::atomic_write_bytes_no_follow(&file, next.as_bytes(), None)
-                .map_err(|e| ToolError::ExecutionFailed(format!("write rename: {e}")))?;
+            let file_owned = file.clone();
+            let re_owned = re.clone();
+            let repl_owned = replacement.to_string();
+            let written = tokio::task::spawn_blocking(move || -> Result<Option<Value>, ToolError> {
+                let _turn = turn;
+                let latest = read_guarded_local_text(&file_owned, "read rename file")?;
+                let count = re_owned.find_iter(&latest).count();
+                if count == 0 {
+                    return Ok(None);
+                }
+                let next = re_owned.replace_all(&latest, repl_owned.as_str()).to_string();
+                CredentialGuard::new().check_write_access(&file_owned, &next)?;
+                hermes_config::atomic_write_bytes_no_follow(&file_owned, next.as_bytes(), None)
+                    .map_err(|e| ToolError::ExecutionFailed(format!("write rename: {e}")))?;
+                Ok(Some(json!({"path":file_owned,"replacements":count,"old_hash":sha256_hex(&latest),"new_hash":sha256_hex(&next)})))
+            })
+            .await
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
+            if let Some(entry) = written {
+                touched.push(entry);
+            }
+        } else {
+            let count = re.find_iter(&content).count();
+            let next = re.replace_all(&content, replacement).to_string();
+            touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
         }
-        touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
     }
     Ok(
         json!({"applied":apply,"symbol":symbol,"replacement":replacement,"files":touched})
@@ -1351,29 +1387,61 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
         ));
     }
     let dry_run = bool_param(&params, "dry_run", true);
+    let word_regexes: Vec<Regex> = names
+        .iter()
+        .filter(|name| looks_like_identifier(name))
+        .map(|name| {
+            Regex::new(&format!(r"\b{}\b", regex::escape(name)))
+                .map_err(|e| ToolError::InvalidParams(e.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
     let mut touched = Vec::new();
     for file in files {
-        let Ok(content) = read_guarded_local_text(&file, "read ast_search replace file") else {
+        let Ok(content) =
+            read_guarded_local_text_async(file.clone(), "read ast_search replace file").await
+        else {
             continue;
         };
         let mut next = content.clone();
         let mut count = 0;
-        for name in names.iter().filter(|name| looks_like_identifier(name)) {
-            let word = Regex::new(&format!(r"\b{}\b", regex::escape(name)))
-                .map_err(|e| ToolError::InvalidParams(e.to_string()))?;
+        for word in &word_regexes {
             count += word.find_iter(&next).count();
             next = word.replace_all(&next, replacement).to_string();
         }
         if count > 0 {
             if !dry_run {
+                let turn = file_edit_lock(&file).await.lock_owned().await;
                 hermes_config::tool_guard::check_write(&file)
                     .await
                     .map_err(ToolError::ExecutionFailed)?;
-                CredentialGuard::new().check_write_access(&file, &next)?;
-                hermes_config::atomic_write_bytes_no_follow(&file, next.as_bytes(), None)
-                    .map_err(|e| ToolError::ExecutionFailed(format!("ast replace: {e}")))?;
+                let file_owned = file.clone();
+                let regexes_owned = word_regexes.clone();
+                let repl_owned = replacement.to_string();
+                let written = tokio::task::spawn_blocking(move || -> Result<Option<Value>, ToolError> {
+                    let _turn = turn;
+                    let latest = read_guarded_local_text(&file_owned, "read ast_search replace file")?;
+                    let mut updated = latest.clone();
+                    let mut updated_count = 0;
+                    for word in &regexes_owned {
+                        updated_count += word.find_iter(&updated).count();
+                        updated = word.replace_all(&updated, repl_owned.as_str()).to_string();
+                    }
+                    if updated_count == 0 {
+                        return Ok(None);
+                    }
+                    CredentialGuard::new().check_write_access(&file_owned, &updated)?;
+                    hermes_config::atomic_write_bytes_no_follow(&file_owned, updated.as_bytes(), None)
+                        .map_err(|e| ToolError::ExecutionFailed(format!("ast replace: {e}")))?;
+                    Ok(Some(json!({"path":file_owned,"replacements":updated_count,"old_hash":sha256_hex(&latest),"new_hash":sha256_hex(&updated)})))
+                })
+                .await
+                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
+                if let Some(entry) = written {
+                    touched.push(entry);
+                }
+            } else {
+                touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
             }
-            touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
         }
     }
     Ok(json!({"applied":!dry_run,"matches":matches,"touched":touched}).to_string())

@@ -361,6 +361,7 @@ async fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, To
     };
     let dry_run = bool_param(params, "dry_run", false);
     let content = read_edit_text(&conflict.path, "read conflict file")?;
+    let expected_hash = sha256_hex(&content);
     let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
     let mut next = String::new();
     next.push_str(&content[..a]);
@@ -369,16 +370,38 @@ async fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, To
         next.push('\n');
     }
     next.push_str(&content[b..]);
+    let new_hash = sha256_hex(&next);
     if !dry_run {
-        hermes_config::tool_guard::check_write(&conflict.path)
+        let target_path = conflict.path.clone();
+        let expected_hash_owned = expected_hash.clone();
+        let content_owned = content.clone();
+        let next_owned = next.clone();
+        let turn = file_edit_lock(&target_path).await.lock_owned().await;
+        hermes_config::tool_guard::check_write(&target_path)
             .await
             .map_err(ToolError::ExecutionFailed)?;
-        CredentialGuard::new().check_write_access(&conflict.path, &next)?;
-        let backup = conflict.path.with_extension("hermes-conflict-backup");
-        write_no_follow(&backup, content.as_bytes(), "write conflict backup")?;
-        write_no_follow(&conflict.path, next.as_bytes(), "write conflict resolution")?;
+        tokio::task::spawn_blocking(move || -> Result<(), ToolError> {
+            let _turn = turn;
+            let current = read_edit_text(&target_path, "re-read conflict file")?;
+            if sha256_hex(&current) != expected_hash_owned {
+                return Err(ToolError::ExecutionFailed(
+                    "conflict file changed while awaiting write guard; retry conflict resolution"
+                        .into(),
+                ));
+            }
+            CredentialGuard::new().check_write_access(&target_path, &next_owned)?;
+            let backup = target_path.with_extension("hermes-conflict-backup");
+            write_no_follow(&backup, content_owned.as_bytes(), "write conflict backup")?;
+            write_no_follow(
+                &target_path,
+                next_owned.as_bytes(),
+                "write conflict resolution",
+            )
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
     }
-    Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}).to_string())
+    Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":expected_hash,"new_hash":new_hash}).to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -523,12 +546,15 @@ async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     ToolError::InvalidParams("file_write requires payload.content".into())
-                })?;
-            hermes_config::tool_guard::check_write(&path)
-                .await
-                .map_err(ToolError::ExecutionFailed)?;
-            CredentialGuard::new().check_write_access(&path, content)?;
-            write_no_follow(&path, content.as_bytes(), "transaction file_write")
+                })?
+                .to_owned();
+            run_file_edit_checked(path, true, move |path| {
+                CredentialGuard::new().check_write_access(path, &content)?;
+                write_no_follow(path, content.as_bytes(), "transaction file_write")?;
+                Ok(String::new())
+            })
+            .await?;
+            Ok(())
         }
         "content_replace" => {
             let path = clean_path(PathBuf::from(
@@ -545,23 +571,23 @@ async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     ToolError::InvalidParams("content_replace requires payload.old_string".into())
-                })?;
+                })?
+                .to_owned();
             let new = txn
                 .payload
                 .get("new_string")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            let content = read_edit_text(&path, "transaction read")?;
-            let edit = replace_anchor(&content, old, new, false)?;
-            hermes_config::tool_guard::check_write(&path)
-                .await
-                .map_err(ToolError::ExecutionFailed)?;
-            CredentialGuard::new().check_write_access(&path, &edit.content)?;
-            write_no_follow(
-                &path,
-                edit.content.as_bytes(),
-                "transaction content_replace",
-            )
+                .unwrap_or("")
+                .to_owned();
+            run_file_edit_checked(path, true, move |path| {
+                let content = read_edit_text(path, "transaction read")?;
+                let edit = replace_anchor(&content, &old, &new, false)?;
+                CredentialGuard::new().check_write_access(path, &edit.content)?;
+                write_no_follow(path, edit.content.as_bytes(), "transaction content_replace")?;
+                Ok(String::new())
+            })
+            .await?;
+            Ok(())
         }
         other => Err(ToolError::ExecutionFailed(format!(
             "transaction kind {other} is preview-only; use the dedicated tool to apply it"

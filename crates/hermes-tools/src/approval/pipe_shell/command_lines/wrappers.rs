@@ -300,10 +300,11 @@ fn screen_lists(flag: &str, valued: &str) -> bool {
                 .any(|(at, _)| at < end && flag[at + 1..].starts_with(['s', 'i'])))
 }
 
-/// The code word of a shell's `-c` and how many leading words of `args` are
-/// shell options or the first operand (script or `-c` code), not arguments
-/// passed to the script.
-pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize) {
+/// The code word of a shell's `-c`, how many leading words of `args` are
+/// shell options or the first operand (script or `-c` code), and whether the
+/// shell reads commands from standard input (no `-c`, and either `-s` or no
+/// positional script operand).
+pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize, bool) {
     let (mut at, mut code, mut stdin) = (0, false, false);
     while let Some(value) = args.get(at).map(|word| word.value.as_str()) {
         let Some(letters) = value.strip_prefix(['-', '+']) else {
@@ -333,7 +334,8 @@ pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize) {
         .copied()
         .filter(|_| code)
         .map(|word| word.value.as_str());
-    (script, check_end)
+    let reads_stdin = !code && (stdin || at >= args.len());
+    (script, check_end, reads_stdin)
 }
 
 const FISH_VALUED_SHORT: &str = "pdof";
@@ -346,59 +348,84 @@ const FISH_VALUED_LONG: &[&str] = &[
 ];
 const FISH_CODE_LONG: &[&str] = &["command", "init-command"];
 
-/// fish's code and how many leading words of `args` are options or the script
-/// operand: the value of each short bundle holding `c` or `C` (the rest of the
-/// word, else the next word) and of each `--command` or `--init-command`,
-/// abbreviated as getopt allows (after `=`, else the next word).
-pub(super) fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize) {
+/// fish's code, how many leading words of `args` are options or the script
+/// operand, and whether fish reads commands from standard input (no `-c` /
+/// `--command` and no script file operand).
+pub(super) fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize, bool) {
     let mut codes = Vec::new();
+    let mut has_command = false;
+    let mut has_script = false;
     let mut at = 0;
     while let Some(word) = args.get(at) {
         if word.value == "--" {
+            let has_operand = at + 1 < args.len();
+            if codes.is_empty() && has_operand {
+                has_script = true;
+            }
             let extra = if codes.is_empty() { 2 } else { 1 };
             at = (at + extra).min(args.len());
             break;
         }
         let next = args.get(at + 1).copied().map(|next| next.value.as_str());
         if let Some(long) = word.value.strip_prefix("--") {
-            at += fish_long_opt(long, next, &mut codes);
+            let (step, is_cmd) = fish_long_opt(long, next, &mut codes);
+            has_command |= is_cmd;
+            at += step;
         } else if let Some(letters) = word.value.strip_prefix('-') {
-            at += fish_short_opt(letters, next, &mut codes);
+            let (step, is_cmd) = fish_short_opt(letters, next, &mut codes);
+            has_command |= is_cmd;
+            at += step;
         } else {
+            if !has_command {
+                has_script = true;
+            }
             at += usize::from(codes.is_empty());
             break;
         }
     }
-    (codes, at.min(args.len()))
+    let reads_stdin = !has_command && !has_script;
+    (codes, at.min(args.len()), reads_stdin)
 }
 
-fn fish_long_opt<'w>(long: &'w str, next: Option<&'w str>, codes: &mut Vec<&'w str>) -> usize {
+fn fish_long_opt<'w>(
+    long: &'w str,
+    next: Option<&'w str>,
+    codes: &mut Vec<&'w str>,
+) -> (usize, bool) {
     let (name, attached) = long
         .split_once('=')
         .map_or((long, None), |(name, code)| (name, Some(code)));
     if long_prefix(FISH_CODE_LONG, name) {
+        let is_cmd = !name.is_empty() && "command".starts_with(name);
         if let Some(code) = attached.or(next) {
             codes.push(code);
         }
-        return 1 + usize::from(attached.is_none());
+        return (1 + usize::from(attached.is_none()), is_cmd);
     }
-    1 + usize::from(attached.is_none() && long_prefix(FISH_VALUED_LONG, name))
+    (
+        1 + usize::from(attached.is_none() && long_prefix(FISH_VALUED_LONG, name)),
+        false,
+    )
 }
 
-fn fish_short_opt<'w>(letters: &'w str, next: Option<&'w str>, codes: &mut Vec<&'w str>) -> usize {
+fn fish_short_opt<'w>(
+    letters: &'w str,
+    next: Option<&'w str>,
+    codes: &mut Vec<&'w str>,
+) -> (usize, bool) {
     for (pos, letter) in letters.char_indices() {
         let rest = &letters[pos + letter.len_utf8()..];
         if matches!(letter, 'c' | 'C') {
             if let Some(code) = Some(rest).filter(|rest| !rest.is_empty()).or(next) {
                 codes.push(code);
             }
-            return 1 + usize::from(rest.is_empty());
+            return (1 + usize::from(rest.is_empty()), letter == 'c');
         }
         if FISH_VALUED_SHORT.contains(letter) {
-            return 1 + usize::from(rest.is_empty());
+            return (1 + usize::from(rest.is_empty()), false);
         }
     }
-    1
+    (1, false)
 }
 
 pub(super) fn reserved(word: &Word) -> bool {

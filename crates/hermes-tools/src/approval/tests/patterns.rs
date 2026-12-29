@@ -510,6 +510,7 @@ fn test_flag_order_and_quote_obfuscation_cannot_bypass_approval_guards() {
         "nice reboot",
         "timeout 5 shutdown now",
         "sh <<'EOF'\n'rm' -rf /home\nEOF",
+        "bash -s arg <<'EOF'\n'rm' -rf /home\nEOF",
         "mkfs.ext4 -F /dev/sda",
         "mkfs.ext4 /dev/sd'a'",
         "dd if=/dev/zero o'f'=/dev/sda",
@@ -546,6 +547,19 @@ fn test_flag_order_and_quote_obfuscation_cannot_bypass_approval_guards() {
             check_approval(command),
             ApprovalDecision::Approved,
             "confirmation/denial guard bypassed for {command:?}"
+        );
+    }
+
+    // Shells running `-c` or a script operand pass here-documents to that command as data,
+    // not as shell code to execute, so they must not be hardline-denied.
+    for command in [
+        "sh -c cat <<'EOF'\nr'm' -f -r /home\nEOF",
+        "sh script.sh <<'EOF'\nr'm' -f -r /home\nEOF",
+    ] {
+        assert_ne!(
+            manager.check_approval_with_context(command, "local", true, false),
+            ApprovalDecision::Denied,
+            "non-stdin shell heredoc should not be falsely denied for {command:?}"
         );
     }
 }
