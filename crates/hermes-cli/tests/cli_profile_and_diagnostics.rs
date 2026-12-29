@@ -194,24 +194,28 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
 }
 
 #[tokio::test]
-async fn a_config_yaml_that_does_not_load_stops_a_new_profile_unless_it_is_ignored() {
+async fn a_settings_file_that_does_not_load_stops_a_new_profile_unless_it_is_ignored() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
     let work = root.join("hermes/profiles/work.yaml");
     fs::create_dir(root.join("hermes")).unwrap();
-    fs::write(
-        root.join("hermes/config.yaml"),
-        "model: anthropic:fixture-model\nmax_turns: lots\n",
-    )
-    .unwrap();
+    for (name, text) in [
+        ("gateway.json", r#"{"max_turns": "lots"}"#),
+        ("config.yaml", "max_turns: lots\n"),
+        ("cli-config.yaml", "max_turns: lots\n"),
+    ] {
+        let file = root.join("hermes").join(name);
+        fs::write(&file, text).unwrap();
+        let refused = command(root, &["profile", "create", "work"], 1).await;
+        assert!(
+            refused.contains(&format!("{name} does not load")),
+            "{refused}"
+        );
+        assert!(!work.exists());
+        fs::remove_file(file).unwrap();
+    }
 
-    let refused = command(root, &["profile", "create", "work"], 1).await;
-    assert!(
-        refused.contains("Parse error") && refused.contains("max_turns"),
-        "{refused}"
-    );
-    assert!(!work.exists());
-
+    fs::write(root.join("hermes/config.yaml"), "max_turns: lots\n").unwrap();
     let ignoring = ["--ignore-user-config", "profile", "create", "work"];
     command(root, &ignoring, 0).await;
     let saved: serde_yaml::Value =

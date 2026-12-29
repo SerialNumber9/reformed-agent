@@ -1666,14 +1666,23 @@ async fn run_profile(
             {
                 let current = load_config(cli.config_dir.as_deref())
                     .map_err(|e| AgentError::Config(e.to_string()))?;
-                // `load_config` goes on without a config.yaml that does not load, which would
-                // save the defaults here.
-                let config_path = config_dir.join("config.yaml");
-                if !hermes_config::loader::user_config_ignored()
-                    && config_path.try_exists().unwrap_or(true)
-                {
-                    hermes_config::loader::load_from_yaml(&config_path)
-                        .map_err(|e| AgentError::Config(e.to_string()))?;
+                // `load_config` goes on without a file that does not load, which would save the
+                // defaults here.
+                for name in ["gateway.json", "config.yaml", "cli-config.yaml"] {
+                    let path = config_dir.join(name);
+                    if hermes_config::loader::user_config_ignored()
+                        || !path.try_exists().unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let load = if name.ends_with(".json") {
+                        hermes_config::loader::load_from_json
+                    } else {
+                        hermes_config::loader::load_from_yaml
+                    };
+                    load(&path).map_err(|e| {
+                        AgentError::Config(format!("{} does not load: {e}", path.display()))
+                    })?;
                 }
                 // A provider set without a model loads as `<provider>:`, which `profile use`
                 // refuses.
