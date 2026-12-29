@@ -61,9 +61,9 @@ async fn preview_reserves_space_for_the_final_status_and_timestamp() {
         // One byte for the status and up to ten for fractional seconds.
         let size = 2_097_152 - overhead - 11;
         txn.payload["padding"] = Value::String("x".repeat(size));
-        commit_transaction(&state, &txn).unwrap();
+        commit_transaction(&state, &txn).await.unwrap();
         txn.payload["padding"] = Value::String("x".repeat(size + 1));
-        assert!(commit_transaction(&state, &txn).is_err());
+        assert!(commit_transaction(&state, &txn).await.is_err());
         transaction_preview(json!({"action": action, "id": id}), &state)
             .await
             .unwrap();
@@ -149,8 +149,8 @@ async fn transaction_preview_blocks_replay_of_rejected_transaction() {
     );
 }
 
-#[test]
-fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
+#[tokio::test]
+async fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let state = UltraFeatureState::new(tmp.path().join("state"));
 
@@ -181,12 +181,12 @@ fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
         updated_at: "t0".into(),
         payload: json!({}),
     };
-    assert!(commit_transaction(&state, &dummy).is_err());
+    assert!(commit_transaction(&state, &dummy).await.is_err());
 
     let blocked = UltraFeatureState::new(tmp.path().join("blocked"));
     fs::remove_dir_all(blocked.transactions_dir()).expect("rm dir");
     fs::write(blocked.transactions_dir(), "blocker").expect("write blocker");
-    assert!(commit_transaction(&blocked, &dummy).is_err());
+    assert!(commit_transaction(&blocked, &dummy).await.is_err());
 }
 
 #[tokio::test]

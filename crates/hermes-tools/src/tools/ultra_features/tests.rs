@@ -659,4 +659,81 @@ fn a_skill_resource_from_a_revoked_repository_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn ultra_feature_security_hardening_blocks_traversal_ssrf_and_option_injection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+
+    // GitHub pr:// / issue:// spec validation rejects traversal, query/fragment, and non-numeric numbers.
+    for bad in [
+        "owner/../user",
+        "owner/repo/1?foo=bar",
+        "owner/repo/1#frag",
+        "owner/repo/abc",
+        "owner/repo/1%2f..",
+    ] {
+        assert!(
+            parse_github_spec(bad).is_err(),
+            "github spec {bad:?} should be rejected"
+        );
+    }
+
+    // skill:// refuses directory traversal escaping skill roots.
+    let outside = tmp.path().join("outside");
+    let root = tmp.path().join("skills");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    fs::write(outside.join("SKILL.md"), "escaped").unwrap();
+    let skill_err = read_skill_from(vec![root.clone()], "../outside")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        skill_err.contains("escapes skill roots"),
+        "expected traversal rejection: {skill_err}"
+    );
+
+    // ultra-feature-7 connect_initialize rejects metadata, private LAN, and port 0.
+    for params in [
+        json!({"action": "connect_initialize", "host": "169.254.169.254", "port": 80}),
+        json!({"action": "connect_initialize", "host": "10.0.0.1", "port": 4711}),
+        json!({"action": "connect_initialize", "host": "metadata.google.internal", "port": 80}),
+        json!({"action": "connect_initialize", "host": "127.0.0.1", "port": 0}),
+    ] {
+        assert!(
+            debug_probe(params.clone()).await.is_err(),
+            "DAP connect_initialize should refuse {params}"
+        );
+    }
+
+    // ultra-feature-12 subagent_workspace rejects leading-dash git branch option injection.
+    let branch_err = subagent_workspace(
+        json!({"action": "create", "id": "sa-opt", "git_worktree": true, "branch": "--orphan"}),
+        &state,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        branch_err.contains("invalid git branch name"),
+        "{branch_err}"
+    );
+
+    // ultra-feature-3/4 refuse reading protected credential paths.
+    let ssh_dir = tmp.path().join(".ssh");
+    fs::create_dir_all(&ssh_dir).unwrap();
+    let key = ssh_dir.join("id_rsa");
+    fs::write(&key, "PRIVATE_KEY").unwrap();
+    assert!(
+        resolve_resource(&format!("file://{}", key.display()), &state)
+            .await
+            .is_err()
+    );
+    assert!(search_resource(
+        json!({"uri": ssh_dir.to_string_lossy(), "pattern": "PRIVATE"}),
+        &state
+    )
+    .await
+    .is_err());
+}
+
 include!("tests/repository_and_edge_cases.rs");

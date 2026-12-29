@@ -601,6 +601,17 @@ impl MultiTtsBackend {
             .as_ref()
             .ok_or_else(|| ToolError::ExecutionFailed("ELEVENLABS_API_KEY not set".into()))?;
 
+        let voice = voice.trim();
+        if voice.is_empty()
+            || !voice
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(ToolError::InvalidParams(
+                "Invalid ElevenLabs voice identifier".into(),
+            ));
+        }
+
         let body = json!({
             "text": text,
             "model_id": "eleven_monolingual_v1",
@@ -1442,6 +1453,23 @@ mod tests {
         assert!(backend.client.get().is_none());
         let _ = backend.http_client();
         assert!(backend.client.get().is_some());
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_tts_rejects_invalid_voice_path_segments() {
+        let mut backend = MultiTtsBackend::new();
+        backend.elevenlabs_key = Some("test-key".into());
+        for bad_voice in ["../user", "voice/extra", "voice?key=1", "voice#frag", ""] {
+            let err = backend
+                .elevenlabs_tts("hello", bad_voice, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Invalid ElevenLabs voice"),
+                "voice {bad_voice:?} should be rejected: {err}"
+            );
+        }
     }
 }
 

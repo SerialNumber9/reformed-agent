@@ -404,7 +404,8 @@ pub fn register_builtin_tools_with_data_dir(
     for (handler, toolset, emoji) in
         crate::tools::ultra_features::builtin_ultra_feature_handlers(data_dir.clone())
     {
-        if WITHHELD_TOOLS.contains(&handler.schema().name.as_str()) {
+        let name = handler.schema().name;
+        if WITHHELD_TOOLS.contains(&name.as_str()) {
             let handler = Arc::new(Withheld(handler));
             reg_with_check(
                 registry,
@@ -413,6 +414,37 @@ pub fn register_builtin_tools_with_data_dir(
                 emoji,
                 vec![],
                 Arc::new(|| false),
+            );
+        } else if matches!(name.as_str(), "ultra-feature-3" | "ultra-feature-4") {
+            // Read/search resource allows http(s):// URIs on non-local backends,
+            // while refusing file://, agent://, skill://, session://, memory://,
+            // conflict://, and bare host paths.
+            reg(
+                registry,
+                toolset,
+                Arc::new(HostOnly(handler, &[HostParam::PathOrUrl("uri")])),
+                emoji,
+                vec![],
+            );
+        } else if matches!(
+            name.as_str(),
+            "ultra-feature-2"
+                | "ultra-feature-5"
+                | "ultra-feature-6"
+                | "ultra-feature-7"
+                | "ultra-feature-8"
+                | "ultra-feature-9"
+                | "ultra-feature-12"
+                | "ultra-feature-15"
+                | "ultra-feature-16"
+        ) {
+            reg_with_check(
+                registry,
+                toolset,
+                Arc::new(HostOnly(handler, &[])),
+                emoji,
+                vec![],
+                host_only_check.clone(),
             );
         } else {
             reg(registry, toolset, handler, emoji, vec![]);
@@ -851,6 +883,7 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Computer Use --------------------------------------------------------
+    let cua_host_only_check = host_only_check.clone();
     reg_with_check(
         registry,
         "computer_use",
@@ -863,18 +896,22 @@ pub fn register_builtin_tools_with_data_dir(
         "🖱️",
         vec!["HERMES_CUA_DRIVER_CMD".into()],
         Arc::new(move || {
-            host_only_check()
+            cua_host_only_check()
                 && crate::backends::computer_use::CuaDriverBackend::command_available_from_env()
         }),
     );
 
     // -- Credential files ----------------------------------------------------
-    reg(
+    reg_with_check(
         registry,
         "system",
-        Arc::new(crate::tools::credential_files::CredentialFilesHandler),
+        Arc::new(HostOnly(
+            Arc::new(crate::tools::credential_files::CredentialFilesHandler),
+            &[],
+        )),
         "🔑",
         vec![],
+        host_only_check.clone(),
     );
 
     // -- Auth/provider snapshot ---------------------------------------------
@@ -1380,6 +1417,16 @@ pub(crate) mod tests {
             "transcription",
             "video_analyze",
             "computer_use",
+            "credential_files",
+            "ultra-feature-2",
+            "ultra-feature-5",
+            "ultra-feature-6",
+            "ultra-feature-7",
+            "ultra-feature-8",
+            "ultra-feature-9",
+            "ultra-feature-12",
+            "ultra-feature-15",
+            "ultra-feature-16",
         ] {
             assert!(!registry.is_available(tool), "{backend}: {tool} offered");
         }
@@ -1429,13 +1476,58 @@ pub(crate) mod tests {
                 "text_to_speech",
                 serde_json::json!({ "text": "hi", "output_path": "https://example.com/speech.mp3" }),
             ),
+            ("credential_files", serde_json::json!({})),
+            (
+                "ultra-feature-2",
+                serde_json::json!({ "path": path, "old_string": "host", "new_string": "changed" }),
+            ),
+            ("ultra-feature-3", serde_json::json!({ "uri": path })),
+            (
+                "ultra-feature-3",
+                serde_json::json!({ "uri": format!("file://{path}") }),
+            ),
+            (
+                "ultra-feature-4",
+                serde_json::json!({ "uri": home.to_string_lossy(), "pattern": "host" }),
+            ),
+            (
+                "ultra-feature-5",
+                serde_json::json!({ "action": "list", "path": path }),
+            ),
+            (
+                "ultra-feature-6",
+                serde_json::json!({ "action": "symbols", "path": path }),
+            ),
+            (
+                "ultra-feature-7",
+                serde_json::json!({ "action": "probe_adapters" }),
+            ),
+            ("ultra-feature-8", serde_json::json!({ "action": "list" })),
+            (
+                "ultra-feature-9",
+                serde_json::json!({ "path": home.to_string_lossy(), "pattern": "host" }),
+            ),
+            ("ultra-feature-12", serde_json::json!({ "action": "list" })),
+            (
+                "ultra-feature-15",
+                serde_json::json!({ "action": "scan", "path": home.to_string_lossy() }),
+            ),
+            ("ultra-feature-16", serde_json::json!({})),
         ];
-        for (tool, params) in calls {
-            let out = runtime.block_on(registry.dispatch_async(tool, params));
-            assert!(
-                out.contains("terminal backend") && !out.contains("host text"),
-                "{backend}: {tool} ran on the host: {out}"
+        for chunk in calls.chunks(8) {
+            let chunk_registry = ToolRegistry::new();
+            register_builtin_tools(
+                &chunk_registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
             );
+            for (tool, params) in chunk {
+                let out = runtime.block_on(chunk_registry.dispatch_async(tool, params.clone()));
+                assert!(
+                    out.contains("terminal backend") && !out.contains("host text"),
+                    "{backend}: {tool} ran on the host: {out}"
+                );
+            }
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "host text");
         assert!(

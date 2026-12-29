@@ -11,6 +11,7 @@ const MAX_EDIT_FILE_BYTES: usize = 16 << 20;
 const MAX_TRANSACTION_BYTES: usize = 2 << 20;
 
 fn read_edit_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
+    guard_host_read_path(path)?;
     read_regular_string_nofollow_bounded(path, MAX_EDIT_FILE_BYTES)
         .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))?
         .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
@@ -33,24 +34,39 @@ pub(super) async fn hash_edit(params: Value) -> Result<String, ToolError> {
             "hash_edit denied: replacement appears to be internal status text".into(),
         ));
     }
-    run_file_edit(path, move |path| {
+    let dry_run = bool_param(&params, "dry_run", false);
+    run_file_edit_checked(path, !dry_run, move |path| {
         hash_edit_locked(path, &params, &new_string)
     })
     .await
 }
 
-async fn run_file_edit(
+async fn run_file_edit_checked(
     path: PathBuf,
+    check_write: bool,
     edit: impl FnOnce(&Path) -> Result<String, ToolError> + Send + 'static,
 ) -> Result<String, ToolError> {
     // Cancelling the caller does not cancel blocking I/O. Keep the turn until the write finishes.
     let turn = file_edit_lock(&path).await.lock_owned().await;
+    if check_write {
+        hermes_config::tool_guard::check_write(&path)
+            .await
+            .map_err(ToolError::ExecutionFailed)?;
+    }
     tokio::task::spawn_blocking(move || {
         let _turn = turn;
         edit(&path)
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+#[cfg(test)]
+async fn run_file_edit(
+    path: PathBuf,
+    edit: impl FnOnce(&Path) -> Result<String, ToolError> + Send + 'static,
+) -> Result<String, ToolError> {
+    run_file_edit_checked(path, false, edit).await
 }
 
 fn hash_edit_locked(path: &Path, params: &Value, new_string: &str) -> Result<String, ToolError> {
@@ -237,7 +253,7 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
                 .map(|c| json!(c).to_string())
                 .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))
         }
-        "resolve" => resolve_conflict_hunk(&path, &params),
+        "resolve" => resolve_conflict_hunk(&path, &params).await,
         other => Err(ToolError::InvalidParams(format!(
             "unknown conflict action: {other}"
         ))),
@@ -245,6 +261,7 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
 }
 
 pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
+    guard_host_read_path(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
     } else {
@@ -252,6 +269,9 @@ pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError
     };
     let mut out = Vec::new();
     for file in files {
+        if guard_host_read_path(&file).is_err() {
+            continue;
+        }
         let Ok(Some(content)) = read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES)
         else {
             continue;
@@ -315,7 +335,7 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
     out
 }
 
-fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolError> {
+async fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolError> {
     let conflicts = find_conflicts(path)?;
     let idx = params
         .get("index")
@@ -350,6 +370,9 @@ fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolErro
     }
     next.push_str(&content[b..]);
     if !dry_run {
+        hermes_config::tool_guard::check_write(&conflict.path)
+            .await
+            .map_err(ToolError::ExecutionFailed)?;
         CredentialGuard::new().check_write_access(&conflict.path, &next)?;
         let backup = conflict.path.with_extension("hermes-conflict-backup");
         write_no_follow(&backup, content.as_bytes(), "write conflict backup")?;
@@ -386,7 +409,7 @@ pub(super) async fn transaction_preview(
                 updated_at: now,
                 payload: params.get("payload").cloned().unwrap_or_else(|| json!({})),
             };
-            commit_transaction(state, &txn)?;
+            commit_transaction(state, &txn).await?;
             Ok(json!(txn).to_string())
         }
         "list" => {
@@ -424,7 +447,7 @@ pub(super) async fn transaction_preview(
                 txn.status = "rejected".into();
             }
             txn.updated_at = hermes_core::time::now_rfc3339();
-            commit_transaction(state, &txn)?;
+            commit_transaction(state, &txn).await?;
             Ok(json!(txn).to_string())
         }
         other => Err(ToolError::InvalidParams(format!(
@@ -439,7 +462,7 @@ fn transaction_path(state: &UltraFeatureState, id: &str) -> PathBuf {
         .join(format!("{}.json", safe_id(id)))
 }
 
-fn commit_transaction(
+async fn commit_transaction(
     state: &UltraFeatureState,
     txn: &PreviewTransaction,
 ) -> Result<(), ToolError> {
@@ -466,7 +489,7 @@ fn commit_transaction(
     }
     // Older previews may already be too large. Check before changing their target.
     if txn.status == "accepted" {
-        apply_transaction(txn)?;
+        apply_transaction(txn).await?;
     }
     hermes_config::atomic_write_owner_only(&path, &bytes)
         .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
@@ -483,7 +506,7 @@ fn read_transaction_path(path: &Path) -> Result<PreviewTransaction, ToolError> {
     serde_json::from_slice(&bytes).map_err(to_tool_err)
 }
 
-fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
+async fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
     match txn.kind.as_str() {
         "file_write" => {
             let path = clean_path(PathBuf::from(
@@ -501,6 +524,9 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .ok_or_else(|| {
                     ToolError::InvalidParams("file_write requires payload.content".into())
                 })?;
+            hermes_config::tool_guard::check_write(&path)
+                .await
+                .map_err(ToolError::ExecutionFailed)?;
             CredentialGuard::new().check_write_access(&path, content)?;
             write_no_follow(&path, content.as_bytes(), "transaction file_write")
         }
@@ -527,6 +553,9 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .unwrap_or("");
             let content = read_edit_text(&path, "transaction read")?;
             let edit = replace_anchor(&content, old, new, false)?;
+            hermes_config::tool_guard::check_write(&path)
+                .await
+                .map_err(ToolError::ExecutionFailed)?;
             CredentialGuard::new().check_write_access(&path, &edit.content)?;
             write_no_follow(
                 &path,

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! The profile's tool guard decides before ultra-feature edit tools change a
+//! file. One test, as it sets `HERMES_HOME` for this process.
+
+use hermes_tools::tools::ultra_features::builtin_ultra_feature_handlers;
+use serde_json::json;
+
+const DENY: &str = r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"guard says no"}}"#;
+
+#[tokio::test]
+async fn guard_decides_before_ultra_feature_edits_land() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", home.path());
+    let answer = home.path().join("answer.sh");
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "security:\n  tool_guard:\n    command: sh\n    args: ['-c', 'cat >/dev/null; . \"$0\"', '{}']\n",
+            answer.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(&answer, format!("printf '%s' '{DENY}'")).unwrap();
+
+    let file = work.path().join("sample.rs");
+    std::fs::write(&file, "fn alpha() {}\n").unwrap();
+    let path = file.to_string_lossy().to_string();
+
+    let handlers = builtin_ultra_feature_handlers(home.path().join("ultra"));
+    let find = |name: &str| {
+        handlers
+            .iter()
+            .find(|(h, _, _)| h.schema().name == name)
+            .map(|(h, _, _)| h.clone())
+            .expect("handler exists")
+    };
+
+    // ultra-feature-2 (hash_edit)
+    let err = find("ultra-feature-2")
+        .execute(json!({
+            "path": path,
+            "old_string": "alpha",
+            "new_string": "beta",
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("guard says no"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+
+    // ultra-feature-6 (lsp_inspect rename_apply)
+    let err = find("ultra-feature-6")
+        .execute(json!({
+            "action": "rename_apply",
+            "path": path,
+            "symbol": "alpha",
+            "replacement": "beta",
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("guard says no"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+
+    // ultra-feature-9 (ast_search replace)
+    let err = find("ultra-feature-9")
+        .execute(json!({
+            "action": "replace",
+            "path": path,
+            "pattern": "^alpha$",
+            "replacement": "beta",
+            "dry_run": false,
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("guard says no"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+
+    // ultra-feature-8 (transaction_preview create + accept)
+    let tx_raw = find("ultra-feature-8")
+        .execute(json!({
+            "action": "create",
+            "kind": "content_replace",
+            "payload": {
+                "path": path,
+                "old_string": "alpha",
+                "new_string": "beta"
+            }
+        }))
+        .await
+        .unwrap();
+    let tx_json: serde_json::Value = serde_json::from_str(&tx_raw).unwrap();
+    let tx_id = tx_json["id"].as_str().unwrap().to_string();
+    let err = find("ultra-feature-8")
+        .execute(json!({
+            "action": "accept",
+            "id": tx_id,
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("guard says no"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+
+    // Once the guard permits writes, hash_edit succeeds.
+    std::fs::write(&answer, "").unwrap();
+    find("ultra-feature-2")
+        .execute(json!({
+            "path": path,
+            "old_string": "alpha",
+            "new_string": "beta",
+        }))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn beta() {}\n");
+}

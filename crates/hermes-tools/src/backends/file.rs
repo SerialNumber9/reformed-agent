@@ -8,7 +8,12 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-use crate::tools::file::{file_edit_lock, PatchBackend, SearchBackend};
+use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
+use crate::credential_guard::CredentialGuard;
+use crate::tools::file::{
+    check_read_path_access_with, file_edit_lock, is_blocked_device_path, PatchBackend,
+    SearchBackend,
+};
 use hermes_core::ToolError;
 use line_endings::{to_lf, with_line_endings_of, LfView};
 
@@ -480,7 +485,10 @@ impl SearchBackend for LocalSearchBackend {
             ..ContentMatches::default()
         };
 
-        let path = std::path::Path::new(path);
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let checked = check_read_path_access_with(path, true, cfg!(windows), &guard, &safety)?;
+        let path = std::path::PathBuf::from(checked);
         if !path.exists() {
             return Err(ToolError::ExecutionFailed(format!(
                 "Path '{}' does not exist",
@@ -488,7 +496,17 @@ impl SearchBackend for LocalSearchBackend {
             )));
         }
 
-        Self::search_dir_content(&re, path, file_glob, context, fetch_limit, &mut found).await;
+        Self::search_dir_content(
+            &re,
+            &path,
+            file_glob,
+            context,
+            fetch_limit,
+            &guard,
+            &safety,
+            &mut found,
+        )
+        .await;
 
         match output_mode {
             "files_only" => {
@@ -532,7 +550,10 @@ impl SearchBackend for LocalSearchBackend {
         offset: Option<usize>,
     ) -> Result<String, ToolError> {
         let mut results: Vec<Value> = Vec::new();
-        let base = std::path::Path::new(path);
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let checked = check_read_path_access_with(path, true, cfg!(windows), &guard, &safety)?;
+        let base = std::path::PathBuf::from(checked);
 
         if !base.exists() {
             return Err(ToolError::ExecutionFailed(format!(
@@ -542,7 +563,8 @@ impl SearchBackend for LocalSearchBackend {
         }
 
         if let Ok(glob) = Self::compile_glob(pattern) {
-            Self::search_dir_names_depth(&glob, base, &mut results, 0).await;
+            Self::search_dir_names_depth_guarded(&glob, &base, &guard, &safety, &mut results, 0)
+                .await;
         }
 
         let max = max_results.unwrap_or(50);
@@ -561,6 +583,7 @@ impl SearchBackend for LocalSearchBackend {
 }
 
 const MAX_SEARCH_DEPTH: u32 = 12;
+const MAX_SEARCH_FILE_BYTES: usize = 8 << 20;
 
 /// What a content search collects as it walks the tree.
 #[derive(Default)]
@@ -620,26 +643,79 @@ impl ContentMatches {
 }
 
 impl LocalSearchBackend {
+    fn search_entry_allowed(
+        path: &std::path::Path,
+        is_dir: bool,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
+    ) -> bool {
+        !is_blocked_device_path(path)
+            && !guard.is_protected_file(path)
+            && !safety.is_resolved_entry_blocked(path, is_dir)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn search_dir_content(
         re: &Regex,
         dir: &std::path::Path,
         file_glob: Option<&str>,
         context: usize,
         fetch_limit: usize,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
         found: &mut ContentMatches,
     ) {
         if let Ok(glob) = file_glob.map(Self::compile_glob).transpose() {
-            Self::search_dir_content_depth(re, dir, glob.as_ref(), context, fetch_limit, found, 0)
-                .await;
+            Self::search_dir_content_depth_guarded(
+                re,
+                dir,
+                glob.as_ref(),
+                context,
+                fetch_limit,
+                guard,
+                safety,
+                found,
+                0,
+            )
+            .await;
         }
     }
 
+    #[cfg(test)]
     async fn search_dir_content_depth(
         re: &Regex,
         dir: &std::path::Path,
         file_glob: Option<&Regex>,
         context: usize,
         fetch_limit: usize,
+        found: &mut ContentMatches,
+        depth: u32,
+    ) {
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        Self::search_dir_content_depth_guarded(
+            re,
+            dir,
+            file_glob,
+            context,
+            fetch_limit,
+            &guard,
+            &safety,
+            found,
+            depth,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_dir_content_depth_guarded(
+        re: &Regex,
+        dir: &std::path::Path,
+        file_glob: Option<&Regex>,
+        context: usize,
+        fetch_limit: usize,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
         found: &mut ContentMatches,
         depth: u32,
     ) {
@@ -658,6 +734,13 @@ impl LocalSearchBackend {
                 break;
             }
 
+            let Ok(file_type) = entry.file_type().await else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
@@ -669,35 +752,58 @@ impl LocalSearchBackend {
                 continue;
             }
 
-            if path.is_dir() {
-                Box::pin(Self::search_dir_content_depth(
+            let is_dir = file_type.is_dir();
+            if !Self::search_entry_allowed(&path, is_dir, guard, safety) {
+                continue;
+            }
+
+            if is_dir {
+                Box::pin(Self::search_dir_content_depth_guarded(
                     re,
                     &path,
                     file_glob,
                     context,
                     fetch_limit,
+                    guard,
+                    safety,
                     found,
                     depth + 1,
                 ))
                 .await;
-            } else if path.is_file() {
+            } else if file_type.is_file() {
                 if let Some(glob) = file_glob {
                     if !glob.is_match(name) {
                         continue;
                     }
                 }
 
-                // Try to read as text
-                if let Ok(content) = tokio::fs::read_to_string(&path).await {
+                // Read regular non-symlink files within the size cap to avoid device/FIFO hangs.
+                if let Ok(Some(content)) =
+                    read_regular_string_nofollow_bounded(&path, MAX_SEARCH_FILE_BYTES)
+                {
                     found.add_file(&path, &content, re, context, fetch_limit);
                 }
             }
         }
     }
 
+    #[cfg(test)]
     async fn search_dir_names_depth(
         pattern: &Regex,
         dir: &std::path::Path,
+        results: &mut Vec<Value>,
+        depth: u32,
+    ) {
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        Self::search_dir_names_depth_guarded(pattern, dir, &guard, &safety, results, depth).await;
+    }
+
+    async fn search_dir_names_depth_guarded(
+        pattern: &Regex,
+        dir: &std::path::Path,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
         results: &mut Vec<Value>,
         depth: u32,
     ) {
@@ -712,6 +818,13 @@ impl LocalSearchBackend {
 
         let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
+            let Ok(file_type) = entry.file_type().await else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
@@ -719,18 +832,25 @@ impl LocalSearchBackend {
                 continue;
             }
 
+            let is_dir = file_type.is_dir();
+            if !Self::search_entry_allowed(&path, is_dir, guard, safety) {
+                continue;
+            }
+
             if pattern.is_match(name) {
                 results.push(json!({
                     "path": path.display().to_string(),
                     "name": name,
-                    "is_dir": path.is_dir(),
+                    "is_dir": is_dir,
                 }));
             }
 
-            if path.is_dir() {
-                Box::pin(Self::search_dir_names_depth(
+            if is_dir {
+                Box::pin(Self::search_dir_names_depth_guarded(
                     pattern,
                     &path,
+                    guard,
+                    safety,
                     results,
                     depth + 1,
                 ))
@@ -1511,5 +1631,69 @@ mod tests {
             LocalPatchBackend::strategy_unicode_normalized("'hi'", "\u{2018}hi\u{2019}"),
             Some(((0, 4), 1))
         );
+    }
+
+    #[tokio::test]
+    async fn local_search_backend_blocks_protected_dirs_and_skips_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssh_dir = tmp.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        let key_file = ssh_dir.join("id_rsa");
+        std::fs::write(&key_file, "SECRET_PRIVATE_KEY").unwrap();
+
+        let backend = LocalSearchBackend::new();
+        assert!(
+            backend
+                .search_content(
+                    "SECRET",
+                    ssh_dir.to_str().unwrap(),
+                    None,
+                    Some(10),
+                    Some(0),
+                    None,
+                    None
+                )
+                .await
+                .is_err(),
+            "search_content must refuse protected .ssh directory"
+        );
+        assert!(
+            backend
+                .search_files("*", ssh_dir.to_str().unwrap(), Some(10), Some(0))
+                .await
+                .is_err(),
+            "search_files must refuse protected .ssh directory"
+        );
+
+        #[cfg(unix)]
+        {
+            let work = tmp.path().join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(work.join("safe.txt"), "SAFE_MARKER").unwrap();
+            std::os::unix::fs::symlink(&key_file, work.join("linked_key.txt")).unwrap();
+
+            let out = backend
+                .search_content(
+                    "SECRET_PRIVATE_KEY|SAFE_MARKER",
+                    work.to_str().unwrap(),
+                    None,
+                    Some(10),
+                    Some(0),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(parsed["total"], 1, "{out}");
+            assert_eq!(parsed["matches"][0]["content"], "SAFE_MARKER", "{out}");
+
+            let names = backend
+                .search_files("*.txt", work.to_str().unwrap(), Some(10), Some(0))
+                .await
+                .unwrap();
+            assert!(names.contains("safe.txt"), "{names}");
+            assert!(!names.contains("linked_key.txt"), "{names}");
+        }
     }
 }
