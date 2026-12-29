@@ -1664,16 +1664,44 @@ async fn run_profile(
                 .iter()
                 .any(|key| !out_map.contains_key(*key))
             {
-                let mut current = load_config(cli.config_dir.as_deref())
+                let current = load_config(cli.config_dir.as_deref())
                     .map_err(|e| AgentError::Config(e.to_string()))?;
-                hermes_cli::app::apply_cli_runtime_overrides(&mut current, &cli);
+                // `load_config` goes on without a config.yaml that does not load, which would
+                // save the defaults here.
+                let config_path = config_dir.join("config.yaml");
+                if !hermes_config::loader::user_config_ignored()
+                    && config_path.try_exists().unwrap_or(true)
+                {
+                    hermes_config::loader::load_from_yaml(&config_path)
+                        .map_err(|e| AgentError::Config(e.to_string()))?;
+                }
+                // A provider set without a model loads as `<provider>:`, which `profile use`
+                // refuses.
+                let model = current.model.as_deref().unwrap_or_default();
+                if !out_map.contains_key("model")
+                    && model
+                        .split_once(':')
+                        .is_some_and(|(_, name)| name.trim().is_empty())
+                {
+                    return Err(AgentError::Config(format!(
+                        "The model in use, '{model}', names a provider but no model. Set a model \
+                         first with `reformed model <provider>:<model>`."
+                    )));
+                }
                 let in_use = |value: Option<String>, fallback: &str| {
                     value
                         .filter(|v| !v.trim().is_empty())
                         .unwrap_or(fallback.into())
                 };
                 for (key, value) in [
-                    ("model", in_use(current.model, "openai:gpt-5.5").into()),
+                    (
+                        "model",
+                        in_use(
+                            current.model,
+                            hermes_provider_runtime::DEFAULT_GATEWAY_MODEL,
+                        )
+                        .into(),
+                    ),
                     ("personality", in_use(current.personality, "default").into()),
                     ("max_turns", serde_yaml::Value::from(current.max_turns)),
                 ] {

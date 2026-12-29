@@ -194,6 +194,32 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
 }
 
 #[tokio::test]
+async fn a_config_yaml_that_does_not_load_stops_a_new_profile_unless_it_is_ignored() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let work = root.join("hermes/profiles/work.yaml");
+    fs::create_dir(root.join("hermes")).unwrap();
+    fs::write(
+        root.join("hermes/config.yaml"),
+        "model: anthropic:fixture-model\nmax_turns: lots\n",
+    )
+    .unwrap();
+
+    let refused = command(root, &["profile", "create", "work"], 1).await;
+    assert!(
+        refused.contains("Parse error") && refused.contains("max_turns"),
+        "{refused}"
+    );
+    assert!(!work.exists());
+
+    let ignoring = ["--ignore-user-config", "profile", "create", "work"];
+    command(root, &ignoring, 0).await;
+    let saved: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(&work).unwrap()).unwrap();
+    assert_eq!(saved["model"].as_str(), Some("gpt-5.5"));
+}
+
+#[tokio::test]
 async fn renaming_an_aliased_profile_preserves_unreadable_yaml() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();

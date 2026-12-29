@@ -387,29 +387,6 @@ async fn a_new_profile_keeps_the_settings_in_use() {
 }
 
 #[tokio::test]
-async fn a_new_profile_takes_the_settings_given_on_the_command_line() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config = "model: openai:in-use\npersonality: concise\nmax_turns: 7\n";
-    std::fs::write(tmp.path().join("config.yaml"), config).unwrap();
-    let cli = Cli {
-        model: s("fixture-model"),
-        provider: s("anthropic"),
-        personality: s("teacher"),
-        ..cli_for(tmp.path())
-    };
-    let (create, work) = (s("create"), s("work"));
-    run_profile(
-        cli, create, work, None, None, None, None, false, false, false, false, None, false, false,
-    )
-    .await
-    .unwrap();
-    let v = load_profile_yaml(&pdir(tmp.path()).join("work.yaml")).unwrap();
-    assert_eq!(v["model"].as_str(), Some("anthropic:fixture-model"));
-    assert_eq!(v["personality"].as_str(), Some("teacher"));
-    assert_eq!(v["max_turns"].as_u64(), Some(7));
-}
-
-#[tokio::test]
 async fn a_new_profile_never_starts_with_a_blank_model_or_personality() {
     let tmp = tempfile::tempdir().unwrap();
     let config = "model: ''\npersonality: ' '\n";
@@ -420,8 +397,33 @@ async fn a_new_profile_never_starts_with_a_blank_model_or_personality() {
     };
     profile(tmp.path(), "create", args).await.unwrap();
     let v = load_profile_yaml(&pdir(tmp.path()).join("work.yaml")).unwrap();
-    assert_eq!(v["model"].as_str(), Some("openai:gpt-5.5"));
+    assert_eq!(v["model"].as_str(), Some("gpt-5.5"));
     assert_eq!(v["personality"].as_str(), Some("default"));
+}
+
+#[tokio::test]
+async fn a_provider_without_a_model_stops_only_a_profile_that_needs_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_profile(tmp.path(), "src", "name: src\nmodel: openai:fixture\n");
+    for config in ["model: {provider: openrouter}\n", "model: 'openrouter: '\n"] {
+        std::fs::write(tmp.path().join("config.yaml"), config).unwrap();
+        let args = ProfileArgs {
+            name: s("fresh"),
+            ..Default::default()
+        };
+        let m = config_err(profile(tmp.path(), "create", args).await);
+        assert!(m.contains("Set a model first"), "{m}");
+        assert!(!pdir(tmp.path()).join("fresh.yaml").exists());
+    }
+
+    let args = ProfileArgs {
+        name: s("copy"),
+        clone_from: s("src"),
+        ..Default::default()
+    };
+    profile(tmp.path(), "create", args).await.unwrap();
+    let v = load_profile_yaml(&pdir(tmp.path()).join("copy.yaml")).unwrap();
+    assert_eq!(v["model"].as_str(), Some("openai:fixture"));
 }
 
 #[tokio::test]
@@ -464,7 +466,7 @@ async fn profile_create_with_alias_and_clones() {
     .await
     .unwrap();
     let v = load_profile_yaml(&pdir(tmp.path()).join("plain.yaml")).unwrap();
-    assert_eq!(v["model"].as_str(), Some("openai:gpt-5.5"));
+    assert_eq!(v["model"].as_str(), Some("gpt-5.5"));
     assert_eq!(v["max_turns"].as_u64(), Some(250));
     assert_eq!(
         read_aliases(tmp.path()).get("pl").map(String::as_str),

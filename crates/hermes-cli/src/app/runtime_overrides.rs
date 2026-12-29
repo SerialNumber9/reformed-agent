@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-/// Applies the global `--model`, `--personality` and `--provider` options to `config`.
-pub fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
+fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
     if let Some(ref model) = cli.model {
         config.model = Some(model.clone());
     }
