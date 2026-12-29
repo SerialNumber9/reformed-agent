@@ -168,6 +168,7 @@ fn only_the_options_of_sudo_itself_may_ask_for_a_password() {
         "sudo -H --user root -p 'a b' ls -la",
         "sudo A=1 ls -la",
         "sudo -n -- ls -la",
+        "sudo bash -s x",
     ] {
         assert_decision(&[&line(command)], ApprovalDecision::RequiresConfirmation);
     }
@@ -179,6 +180,9 @@ fn only_the_options_of_sudo_itself_may_ask_for_a_password() {
         "sudo --user root -p 'a b' --stdin id",
         "sudo A='b c' -A id",
         "sudo $X --askpass id",
+        "sudo sudo '-S' id",
+        "sudo -p 'a;b' --std id",
+        "sudo $(printf -- -S) id",
     ] {
         assert_decision(&[&line(command)], ApprovalDecision::Denied);
     }

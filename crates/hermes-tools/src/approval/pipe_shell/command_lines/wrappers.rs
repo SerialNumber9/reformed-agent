@@ -197,6 +197,31 @@ pub(super) fn may_name_command(text: &str, words: &[&Word], commands: &[usize], 
     words[at].computed && !(one_word && value())
 }
 
+/// Whether a sudo in `words` has an option of its own that reads a password or starts a
+/// shell. `commands` is as for [`may_name_command`]. An option may follow an assignment or
+/// an expansion, or be what a substitution prints (`$(printf -- -S)`).
+pub(super) fn sudo_asks_password(text: &str, words: &[&Word], commands: &[usize]) -> bool {
+    let asks = |option: &str| match option.strip_prefix("--") {
+        Some(name) => long_prefix(&["stdin", "askpass"], name),
+        None => option.strip_prefix('-').is_some_and(|group| {
+            let mut letters = group.chars().take_while(char::is_ascii_alphabetic);
+            letters.any(|letter| "SAas".contains(letter))
+        }),
+    };
+    let asks = |word: &&Word| {
+        let mut written = text[word.start..word.end].split_whitespace();
+        asks(&word.value) || written.any(asks)
+    };
+    commands.iter().zip(1..).any(|(&at, next)| {
+        let program = commands
+            .get(next)
+            .filter(|&&next| !words[next].computed && !words[next].value.starts_with('-'));
+        let end = program.copied().unwrap_or(words.len());
+        CommandName::new(&text[words[at].start..words[at].end], &words[at].value).is(&["sudo"])
+            && words[at + 1..end].iter().any(asks)
+    })
+}
+
 fn long_prefix(list: &[&str], name: &str) -> bool {
     !name.is_empty() && list.iter().any(|opt| opt.starts_with(name))
 }

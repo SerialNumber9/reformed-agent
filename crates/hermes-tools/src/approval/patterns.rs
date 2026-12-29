@@ -169,17 +169,6 @@ static SUDO_STDIN_GUARD: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-/// As `SUDO_STDIN_GUARD` for a command's own line, where only sudo's own options count: the
-/// `-aG` of `sudo usermod -aG docker me` is usermod's. A word with an expansion may be an option.
-static SUDO_STDIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    const VALUE: &str = r#"(?:'[^']*'|"[^"]*"|\S)+"#;
-    const LONG: &str = "user|group|host|prompt|chdir|auth-type|login-class|role|type|chroot|command-timeout|other-user|close-from";
-    Regex::new(&format!(
-        r"(?i)(?:^|[;&|]\s*)sudo(?:\s+(?:(?-i:-[A-Za-z]*[ughpUDRTacrtC])\s+{VALUE}|--(?:{LONG})\s+{VALUE}|(?:-|\w+=){VALUE}|[^\s$`]*[$`]{VALUE}))*\s+(?:--stdin\b|--askpass\b|-[a-z]*[sa][a-z]*\b)"
-    ))
-    .unwrap()
-});
-
 static DELETE_FROM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bdelete\s+from\b").unwrap());
 

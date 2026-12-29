@@ -51,7 +51,8 @@ pub(in crate::approval) use render::git_subcommand_at;
 use render::{dequoted, line};
 pub(in crate::approval) use wrappers::shell_code;
 use wrappers::{
-    first_non_reserved, fish_code, is_value_wrapper, may_name_command, program, ProgramResult,
+    first_non_reserved, fish_code, is_value_wrapper, may_name_command, program, sudo_asks_password,
+    ProgramResult,
 };
 
 const TOO_DEEP: &str = "shell code nested too deep to check";
@@ -226,6 +227,8 @@ pub(in crate::approval) struct Lines {
     pub partial: Vec<usize>,
     /// The words of each simple command, from its program on.
     pub commands: Vec<Vec<Arg>>,
+    /// A sudo has an option of its own that reads a password or starts a shell.
+    pub sudo_password: bool,
     pub ask: Option<&'static str>,
 }
 
@@ -476,6 +479,7 @@ impl Reader<'_> {
         }
         let mut commands = Vec::new();
         let result = program(self.text, words, &mut commands);
+        self.out.sudo_password |= sudo_asks_password(self.text, words, &commands);
         let value_wrapper = commands
             .iter()
             .copied()

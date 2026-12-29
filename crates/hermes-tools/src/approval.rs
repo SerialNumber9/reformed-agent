@@ -935,18 +935,19 @@ fn is_fork_bomb(command: &str) -> bool {
     compact.contains(":(){:|:&};:")
 }
 
+const SUDO_PASSWORD: &str = "sudo stdin/askpass requires an explicit configured password";
+
 /// Checks the raw command, then each simple command it runs: behind wrappers,
 /// in a shell's `-c` code and with quoted option words as the shell passes them.
 /// A raw match keeps its own reason when the lines cannot be read.
 fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'static str> {
     let sudo = sudo_password_configured;
-    hardline_text_reason(command, sudo, &HARDLINE_STOP_SYSTEM, &SUDO_STDIN_GUARD).or_else(|| {
+    hardline_text_reason(command, sudo, &HARDLINE_STOP_SYSTEM).or_else(|| {
         pipe_shell::command_lines::command_lines(command).map_or_else(Some, |read| {
             read.lines
                 .iter()
-                .find_map(|line| {
-                    hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE, &SUDO_STDIN_LINE)
-                })
+                .find_map(|line| hardline_text_reason(line, true, &HARDLINE_STOP_SYSTEM_LINE))
+                .or_else(|| (read.sudo_password && !sudo).then_some(SUDO_PASSWORD))
                 .or_else(|| {
                     read.commands
                         .iter()
@@ -968,7 +969,6 @@ fn hardline_text_reason(
     command: &str,
     sudo_password_configured: bool,
     stop_system: &Regex,
-    sudo_stdin: &Regex,
 ) -> Option<&'static str> {
     let normalized = collapse_command(command);
     if HARDLINE_RM_PROTECTED_PATH.is_match(&normalized) {
@@ -998,8 +998,8 @@ fn hardline_text_reason(
     if matches_stop_system(stop_system, &normalized) {
         return Some("host shutdown/reboot/halt");
     }
-    if !sudo_password_configured && sudo_stdin.is_match(&normalized) {
-        return Some("sudo stdin/askpass requires an explicit configured password");
+    if !sudo_password_configured && SUDO_STDIN_GUARD.is_match(&normalized) {
+        return Some(SUDO_PASSWORD);
     }
     None
 }
@@ -1751,8 +1751,7 @@ impl ApprovalManager {
         let mut strictest = ApprovalDecision::Approved;
         for line in text.lines() {
             let sudo = sudo_password_configured;
-            if hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM, &SUDO_STDIN_GUARD).is_some()
-            {
+            if hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM).is_some() {
                 return ApprovalDecision::Denied;
             }
             let ship_code = authority_guards::detect_ship_code(line, false)
