@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="772" viewBox="0 0 1200 772" role="img" aria-labelledby="title desc">
+<title id="title">Reformed Agent vs Mercury benchmark (29 December 2026)</title>
+<desc id="desc">Comparison of Reformed Agent v0.25.3-main.8071 against Mercury v0.5.0 and v0.5.0-main.2811 on Ubuntu 24.04.5 x86_64: Reformed Agent leads all 26 scored metrics across footprint, shared libraries, CLI start-up, gateway start-up and memory.</desc>
+<rect x="1" y="1" width="1198" height="770" rx="18" fill="#E5E4E2" stroke="#66023C" stroke-width="2"/>
+<rect x="32" y="28" width="5" height="46" rx="2.5" fill="#990024"/>
+<text x="48" y="48" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="700">Reformed Agent vs Mercury — 29 December 2026</text>
+<text x="48" y="70" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12.5">v0.25.3-main.8071 (fb16834c)  ·  Ubuntu 24.04.5 LTS x86_64  ·  4 vCPU  ·  16 GiB RAM</text>
+<rect x="962" y="33" width="206" height="36" rx="18" fill="#0F4B32" stroke="#000000" stroke-width="1.4"/>
+<text x="1065" y="55.5" text-anchor="middle" fill="#E5E4E2" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12.5" font-weight="700" letter-spacing="0.5">26 / 26 SCORED WINS</text>
+<line x1="32" y1="90" x2="1168" y2="90" stroke="#5B5B63" stroke-width="1"/>
+<line x1="32" y1="126" x2="1168" y2="126" stroke="#5B5B63" stroke-width="1"/>
+<rect x="32" y="102" width="16" height="12" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="56" y="112.5" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="700">Reformed Agent v0.25.3-main.8071</text>
+<rect x="318" y="102" width="16" height="12" rx="2" fill="#005EB8"/>
+<text x="342" y="112.5" fill="#2A2727" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="500">Mercury v0.5.0</text>
+<rect x="474" y="102" width="16" height="12" rx="2" fill="#9B7735"/>
+<text x="498" y="112.5" fill="#2A2727" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="500">Mercury v0.5.0-main.2811</text>
+<text x="1168" y="112.5" text-anchor="end" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">Shorter bars are better</text>
+<rect x="32" y="144" width="558" height="286" rx="12" fill="none" stroke="#9B7735" stroke-width="1.2"/>
+<rect x="50" y="159" width="4" height="14" rx="2" fill="#990024"/>
+<text x="61" y="170" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">FOOTPRINT &amp; DEPENDENCIES</text>
+<text x="570" y="170" text-anchor="end" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">SI MB</text>
+<line x1="50" y1="182" x2="572" y2="182" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="205" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Linux .tar.gz download</text>
+<text x="570" y="205" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">6.4-6.5x smaller</text>
+<rect x="52" y="212" width="60.4" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="120.4" y="220.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">18.44 MB</text>
+<rect x="52" y="224" width="392.0" height="9" rx="2" fill="#005EB8"/>
+<text x="452.0" y="232.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">119.64 MB</text>
+<rect x="52" y="236" width="387.4" height="9" rx="2" fill="#9B7735"/>
+<text x="447.4" y="244.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">118.25 MB</text>
+<line x1="52" y1="210" x2="52" y2="247" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="263" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Extracted payload</text>
+<text x="570" y="263" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">7.5-7.6x smaller</text>
+<rect x="52" y="270" width="51.9" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="111.9" y="278.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">38.48 MB</text>
+<rect x="52" y="282" width="392.0" height="9" rx="2" fill="#005EB8"/>
+<text x="452.0" y="290.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">290.73 MB</text>
+<rect x="52" y="294" width="388.0" height="9" rx="2" fill="#9B7735"/>
+<text x="448.0" y="302.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">287.74 MB</text>
+<line x1="52" y1="268" x2="52" y2="305" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="321" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Recursive DT_NEEDED libs</text>
+<text x="570" y="321" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">23.0x fewer</text>
+<rect x="52" y="328" width="17.0" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="77.0" y="336.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">3 (0 GUI)</text>
+<rect x="52" y="340" width="392.0" height="9" rx="2" fill="#005EB8"/>
+<text x="452.0" y="348.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">69 (43 GUI)</text>
+<rect x="52" y="352" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="452.0" y="360.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">69 (43 GUI)</text>
+<line x1="52" y1="326" x2="52" y2="363" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="379" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Files installed</text>
+<text x="570" y="379" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">3,017x fewer</text>
+<rect x="52" y="386" width="5" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="65" y="394.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">1 file</text>
+<rect x="52" y="398" width="392.0" height="9" rx="2" fill="#005EB8"/>
+<text x="452.0" y="406.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">3,017 files</text>
+<rect x="52" y="410" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="452.0" y="418.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">3,017 files</text>
+<line x1="52" y1="384" x2="52" y2="421" stroke="#5B5B63" stroke-width="1"/>
+<rect x="610" y="144" width="558" height="286" rx="12" fill="none" stroke="#9B7735" stroke-width="1.2"/>
+<rect x="628" y="159" width="4" height="14" rx="2" fill="#990024"/>
+<text x="639" y="170" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">CLI START-UP LATENCY</text>
+<text x="1148" y="170" text-anchor="end" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">median ms, n=15</text>
+<line x1="628" y1="182" x2="1150" y2="182" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="205" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">--version (cold page cache)</text>
+<text x="1148" y="205" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">14.0-14.4x faster</text>
+<rect x="630" y="212" width="27.1" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="665.1" y="220.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">15.57 ms</text>
+<rect x="630" y="224" width="379.8" height="9" rx="2" fill="#005EB8"/>
+<text x="1017.8" y="232.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">218.02 ms</text>
+<rect x="630" y="236" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="244.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">225.00 ms</text>
+<line x1="630" y1="210" x2="630" y2="247" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="263" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">--help (cold page cache)</text>
+<text x="1148" y="263" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">13.9-14.0x faster</text>
+<rect x="630" y="270" width="28.0" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="666.0" y="278.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">16.02 ms</text>
+<rect x="630" y="282" width="389.7" height="9" rx="2" fill="#005EB8"/>
+<text x="1027.7" y="290.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">222.84 ms</text>
+<rect x="630" y="294" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="302.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">224.15 ms</text>
+<line x1="630" y1="268" x2="630" y2="305" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="321" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">--version (warm)</text>
+<text x="1148" y="321" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">6.6-6.7x faster</text>
+<rect x="630" y="328" width="58.8" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="696.8" y="336.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">2.35 ms</text>
+<rect x="630" y="340" width="392.0" height="9" rx="2" fill="#005EB8"/>
+<text x="1030.0" y="348.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">15.65 ms</text>
+<rect x="630" y="352" width="390.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1028.0" y="360.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">15.57 ms</text>
+<line x1="630" y1="326" x2="630" y2="363" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="379" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">--help (warm)</text>
+<text x="1148" y="379" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">7.1-7.2x faster</text>
+<rect x="630" y="386" width="54.8" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="692.8" y="394.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">2.16 ms</text>
+<rect x="630" y="398" width="386.3" height="9" rx="2" fill="#005EB8"/>
+<text x="1024.3" y="406.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">15.22 ms</text>
+<rect x="630" y="410" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="418.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">15.45 ms</text>
+<line x1="630" y1="384" x2="630" y2="421" stroke="#5B5B63" stroke-width="1"/>
+<rect x="32" y="448" width="558" height="286" rx="12" fill="none" stroke="#9B7735" stroke-width="1.2"/>
+<rect x="50" y="463" width="4" height="14" rx="2" fill="#990024"/>
+<text x="61" y="474" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">GATEWAY START-UP &amp; HOST FOOTPRINT</text>
+<text x="570" y="474" text-anchor="end" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">HTTP 200</text>
+<line x1="50" y1="486" x2="572" y2="486" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="513" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Gateway cold start (n=5)</text>
+<text x="570" y="513" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">3.1-3.2x faster</text>
+<rect x="52" y="520" width="123.4" height="10" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="183.4" y="529.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">171.7 ms</text>
+<rect x="52" y="533" width="392.0" height="10" rx="2" fill="#005EB8"/>
+<text x="452.0" y="542.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">545.2 ms</text>
+<rect x="52" y="546" width="385.9" height="10" rx="2" fill="#9B7735"/>
+<text x="445.9" y="555.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">536.7 ms</text>
+<line x1="52" y1="518" x2="52" y2="558" stroke="#5B5B63" stroke-width="1"/>
+<text x="52" y="575" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Gateway warm start (n=10)</text>
+<text x="570" y="575" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">4.4x faster</text>
+<rect x="52" y="582" width="88.3" height="10" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="148.3" y="591.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">21.3 ms</text>
+<rect x="52" y="595" width="392.0" height="10" rx="2" fill="#005EB8"/>
+<text x="452.0" y="604.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">94.4 ms</text>
+<rect x="52" y="608" width="385.7" height="10" rx="2" fill="#9B7735"/>
+<text x="445.7" y="617.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">92.9 ms</text>
+<line x1="52" y1="580" x2="52" y2="620" stroke="#5B5B63" stroke-width="1"/>
+<rect x="52" y="632" width="252" height="82" rx="8" fill="#E5E4E2" stroke="#5B5B63" stroke-width="1"/>
+<text x="66" y="652" fill="#2A2727" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.5">MISSING LIBS (UBUNTU 24.04)</text>
+<text x="66" y="678" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="20" font-weight="700">0</text>
+<text x="91.0" y="677" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="600">0 apt pkgs</text>
+<text x="66" y="700" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">Mercury: 2 libs (133 pkgs)</text>
+<rect x="318" y="632" width="252" height="82" rx="8" fill="#E5E4E2" stroke="#5B5B63" stroke-width="1"/>
+<text x="332" y="652" fill="#2A2727" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.5">IDLE CPU (10 s, 100 Hz)</text>
+<text x="332" y="678" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="20" font-weight="700">0.0%</text>
+<text x="396.0" y="677" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="600">near floor</text>
+<text x="332" y="700" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">Mercury: 0.1% / 0.1%</text>
+<rect x="610" y="448" width="558" height="286" rx="12" fill="none" stroke="#9B7735" stroke-width="1.2"/>
+<rect x="628" y="463" width="4" height="14" rx="2" fill="#990024"/>
+<text x="639" y="474" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">MEMORY FOOTPRINT</text>
+<text x="1148" y="474" text-anchor="end" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12">median MiB</text>
+<line x1="628" y1="486" x2="1150" y2="486" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="509" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">CLI --version cold peak RSS</text>
+<text x="1148" y="509" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">3.6-3.8x less</text>
+<rect x="630" y="516" width="104.5" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="742.5" y="524.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">6.00 MiB</text>
+<rect x="630" y="528" width="372.4" height="9" rx="2" fill="#005EB8"/>
+<text x="1010.4" y="536.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">21.38 MiB</text>
+<rect x="630" y="540" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="548.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">22.50 MiB</text>
+<line x1="630" y1="514" x2="630" y2="551" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="567" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">CLI --help cold peak RSS</text>
+<text x="1148" y="567" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">3.5-3.7x less</text>
+<rect x="630" y="574" width="107.1" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="745.1" y="582.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">6.25 MiB</text>
+<rect x="630" y="586" width="374.9" height="9" rx="2" fill="#005EB8"/>
+<text x="1012.9" y="594.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">21.88 MiB</text>
+<rect x="630" y="598" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="606.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">22.88 MiB</text>
+<line x1="630" y1="572" x2="630" y2="609" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="625" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Gateway idle RSS (15 s, n=3)</text>
+<text x="1148" y="625" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">2.0x less</text>
+<rect x="630" y="632" width="195.3" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="833.3" y="640.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">24.74 MiB</text>
+<rect x="630" y="644" width="382.9" height="9" rx="2" fill="#005EB8"/>
+<text x="1020.9" y="652.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">48.52 MiB</text>
+<rect x="630" y="656" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="664.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">49.66 MiB</text>
+<line x1="630" y1="630" x2="630" y2="667" stroke="#5B5B63" stroke-width="1"/>
+<text x="630" y="683" fill="#000000" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12.5" font-weight="600">Gateway idle PSS (15 s, n=3)</text>
+<text x="1148" y="683" text-anchor="end" fill="#0F4B32" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">2.0-2.1x less</text>
+<rect x="630" y="690" width="190.1" height="9" rx="2" fill="#66023C" stroke="#000000" stroke-width="1.2"/>
+<text x="828.1" y="698.5" fill="#000000" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="700">22.99 MiB</text>
+<rect x="630" y="702" width="383.3" height="9" rx="2" fill="#005EB8"/>
+<text x="1021.3" y="710.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">46.35 MiB</text>
+<rect x="630" y="714" width="392.0" height="9" rx="2" fill="#9B7735"/>
+<text x="1030.0" y="722.5" fill="#2A2727" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="400">47.40 MiB</text>
+<line x1="630" y1="688" x2="630" y2="725" stroke="#5B5B63" stroke-width="1"/>
+<text x="32" y="754" fill="#2A2727" font-family="'Segoe UI',system-ui,-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="12">Reformed ships CLI alone; Mercury bundles desktop UI, terminal core, Python &amp; bridge. Idle CPU: 100 Hz tick floor.</text>
+<text x="1168" y="754" text-anchor="end" fill="#005EB8" font-family="'Cascadia Mono',ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace" font-size="12" font-weight="600">docs/installed-footprint-benchmark.md</text>
+</svg>

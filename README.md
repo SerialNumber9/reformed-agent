@@ -601,6 +601,13 @@ In the [29 December 2026 benchmark](docs/installed-footprint-benchmark.md#29-dec
 - **Against `v0.5.0`:** 18,435,118 B vs 119,641,065 B Linux `.tar.gz` (6.49x smaller), 38,483,312 B vs 290,728,011 B extracted (7.55x smaller), 1 vs 3,017 files, 3 (0 GUI/audio, 0 missing) vs 69 (43 GUI/audio; 2 missing before installing 133 extra apt packages) recursive `DT_NEEDED` libraries, `--version` 15.572 ms vs 218.015 ms cold (14.00x) and 2.346 ms vs 15.645 ms warm (6.67x), gateway HTTP 200 in 171.695 ms vs 545.203 ms cold (3.18x) and 21.265 ms vs 94.430 ms warm (4.44x), 25,332 KiB vs 49,680 KiB RSS (1.96x less), 23,543 KiB vs 47,463 KiB PSS (2.02x less) and 0.0% vs 0.1% idle CPU (1 tick at 100 Hz; see caveats).
 - **Against `v0.5.0-main.2811`:** 18,435,118 B vs 118,245,185 B Linux `.tar.gz` (6.41x smaller), 38,483,312 B vs 287,737,883 B extracted (7.48x smaller), `--version` 2.346 ms vs 15.566 ms warm (6.64x), gateway HTTP 200 in 171.695 ms vs 536.739 ms cold (3.13x) and 21.265 ms vs 92.924 ms warm (4.37x), 25,332 KiB vs 50,856 KiB RSS (2.01x less), 23,543 KiB vs 48,536 KiB PSS (2.06x less) and 0.0% vs 0.1% idle CPU (1 tick at 100 Hz; see caveats).
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/benchmark-mercury-light.svg">
+    <img src=".github/assets/benchmark-mercury.svg" width="100%" alt="Reformed Agent v0.25.3-main.8071 vs Mercury v0.5.0 and v0.5.0-main.2811 benchmark chart (29 December 2026): Reformed Agent ahead on all 26 scored metrics across download size, extracted payload, shared libraries, CLI start-up, gateway start-up and memory footprint.">
+  </picture>
+</p>
+
 In the [18 December 2026 benchmark](docs/installed-footprint-benchmark.md#18-december-2026-benchmark) on 1 x86_64 Linux machine (AMD Ryzen 7 4800H, CachyOS, Linux 7.3.8-1-cachyos) with no other job running (300 timed trials, all exiting 0), Reformed Agent was ahead on every row:
 
 - **Against mercury-hermes-rust-rewrite (v0.4.0 release assets; binaries built at `4150bcd5`):** 18,409,516 B vs 116,954,277 B Linux `.tar.gz` download (6.35x smaller; 2.83x with the Reformed desktop AppImage added), 20,201,472 B vs 85,879,031 B Windows desktop installer (4.25x smaller) and 41,759,784 B vs 119,723,040 B stripped headless binary (2.87x smaller; 4.11x against its 171,780,992 B desktop binary). `--version` took 3.089 ms vs 6.790 ms warm (2.20x faster) and 56.905 ms vs 78.262 ms cold (1.38x faster) against its headless gateway, and 22.646 ms warm (7.33x) and 410.751 ms cold (7.22x) against its desktop binary, with 5,756 KiB peak RSS vs 10,764 KiB and 25,732 KiB warm.
