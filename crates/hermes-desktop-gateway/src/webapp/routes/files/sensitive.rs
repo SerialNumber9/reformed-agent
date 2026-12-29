@@ -5,16 +5,27 @@ use std::path::{Component, Path};
 
 /// Credential file names, matched case-insensitively wherever they sit (upstream's managed-file
 /// list and home credential files, plus this gateway's own secret stores).
-pub(crate) const SENSITIVE_FILES: [&str; 32] = [
+pub(crate) const SENSITIVE_FILES: [&str; 44] = [
     "auth.json",
     "auth.lock",
     "credentials",
+    "credentials.json",
+    ".credentials.json",
     "config.yaml",
     ".anthropic_oauth.json",
     "google_token.json",
     "google_client_secret.json",
     "google_oauth_pending.json",
     "google_oauth.json",
+    "oauth_creds.json",
+    "service_account.json",
+    "mcp_auth.json",
+    "hub_token",
+    "lumio.json",
+    "honcho.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "secrets.json",
     "webhook_subscriptions.json",
     ".op.env",
     "vault.key",
@@ -22,6 +33,7 @@ pub(crate) const SENSITIVE_FILES: [&str; 32] = [
     ".netrc",
     ".npmrc",
     ".pypirc",
+    ".gitconfig",
     ".git-credentials",
     ".pgpass",
     ".dockercfg",
@@ -47,7 +59,7 @@ pub(crate) const SENSITIVE_EXTENSIONS: [&str; 8] =
 
 /// Credential folders, matched as consecutive lower-case path components anywhere: browser
 /// profiles (cookies, saved passwords), password stores and keyrings among them.
-pub(crate) const SENSITIVE_DIRS: [&[&str]; 27] = [
+pub(crate) const SENSITIVE_DIRS: [&[&str]; 30] = [
     &[".ssh"],
     &[".aws"],
     &[".gnupg"],
@@ -56,6 +68,9 @@ pub(crate) const SENSITIVE_DIRS: [&[&str]; 27] = [
     &[".azure"],
     &[".config", "gh"],
     &[".config", "gcloud"],
+    &[".hermes", "auth"],
+    &[".reformed-agent", "auth"],
+    &["skills", ".hub"],
     &["mcp-tokens"],
     &["whatsapp", "session"],
     &[".mozilla"],
