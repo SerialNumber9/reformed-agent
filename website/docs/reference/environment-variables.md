@@ -348,7 +348,7 @@ Settings for how the gateway handles input whilst the agent is busy, and for cro
 
 | Variable | Description |
 |----------|-------------|
-| `HERMES_GATEWAY_BUSY_INPUT_MODE` | What the gateway does with a message that arrives whilst the agent is busy: `queue`, `steer` or `interrupt` (default: `interrupt`). Overrides `display.busy_input_mode` in `config.yaml`. |
+| `HERMES_GATEWAY_BUSY_INPUT_MODE` | What happens to a message that arrives whilst the agent is busy: `queue`, `steer` or `interrupt`. Overrides `display.busy_input_mode` in `config.yaml`, in the chat as well as the gateway. The default is `interrupt` in the gateway and `queue` in the chat, where `interrupt` also works as `queue`. |
 | `HERMES_GATEWAY_BUSY_ACK_ENABLED` | Whether the gateway sends an acknowledgment message when a user sends input whilst the agent is busy (default: `true`). Set to `false` to turn off these messages. The input is still queued, steered or used to interrupt as normal. Overrides `display.busy_ack_enabled` in `config.yaml`. |
 | `HERMES_CRON_SCRIPT_TIMEOUT` | Timeout in seconds for scripts attached to cron jobs (default: `120`). Overrides the `--script-timeout-seconds` value saved with a job. |
 
@@ -364,6 +364,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 | `HERMES_IGNORE_RULES` | Skip the project instruction files, such as `AGENTS.md`, `CLAUDE.md` and `.cursorrules`, and the files in `~/.reformed-agent/context/`. `SOUL.md` and memory still load. Equivalent to `--ignore-rules`. |
 | `HERMES_STREAM_RETRIES` | Number of reconnect attempts after a transient network error in a stream (default: `2`, maximum: `10`). |
 | `HERMES_EXEC_ASK` | Set to `1` to mark a session as attended, which means that a person is there to supervise it. Commands that are refused in unattended sessions, such as `git push`, can then run. Set it only for a session that you supervise. |
+| `HERMES_WORKTREE` | Set by `--worktree` to the path of its worktree, for the commands it starts. Whilst it is set, no `.env` file or managed setting changes `TERMINAL_CWD`, and `worktree: true` creates no further worktree. No `.env` file can set it. |
 | `HERMES_ENABLE_PROJECT_ENV` | Load the `.env` file in the folder you start from (`1`/`true`/`yes`/`on`, default: off). It works only from the environment that Reformed Agent starts with: no `.env` file and no `reformed config set` can set it. The file only fills in variables that are not set and is never rewritten. It cannot set variables that `reformed config set` refuses, such as `HERMES_YOLO_MODE` or `PATH`, or those that choose shell start-up files, approval, tool policy, credential passthrough names, the dashboard's sign-in or the HTTP server's address, keys and limits. It can still choose the server your keys are sent to, change how commands run and loosen some safety checks, so set this for one run in a folder you trust: an export in a shell profile opts in every folder. |
 | `HERMES_ENABLE_PROJECT_PLUGINS` | Set to `true` to include plugins from `./.hermes/plugins/` when a desktop gateway client looks up the installed plugins (default: `false`). |
 | `HERMES_PREFILL_MESSAGES_FILE` | Path to a JSON file of ephemeral prefill messages injected at API-call time. |

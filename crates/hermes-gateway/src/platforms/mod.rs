@@ -147,7 +147,14 @@ mod tests {
 
     #[test]
     fn marks_only_platforms_that_receive_nothing() {
-        for platform in ["matrix", "qq", "wecom"] {
+        for platform in [
+            "matrix",
+            "qq",
+            "wecom",
+            "google_chat",
+            "line",
+            "whatsapp_cloud",
+        ] {
             assert_eq!(send_only_mark(platform), " (send only)", "{platform}");
         }
         for platform in ["telegram", "wecom_callback"] {

@@ -39,27 +39,18 @@ impl Gateway {
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
-            let adapter = self.get_adapter(&incoming.platform).await;
-            let draft = adapter
-                .as_ref()
-                .filter(|_| incoming.is_dm)
-                .and_then(|a| a.direct_reply_draft(&incoming.chat_id, reply_thread_id));
-            if draft.is_none() {
-                if let Err(e) = self
-                    .send_message_with_options(
-                        &incoming.platform,
-                        &incoming.chat_id,
-                        "...",
-                        None,
-                        SendMessageOptions::non_conversational_threaded(reply_thread_id),
-                    )
-                    .await
-                {
-                    self.reply_finish(pending_reply, fence).await;
-                    return Err(e);
-                }
-            }
-            self.stream_agent_reply(incoming, messages, runtime_context, &mut notes, draft)
+            let Some(adapter) = self.get_adapter(&incoming.platform).await else {
+                self.reply_finish(pending_reply, fence).await;
+                return Err(GatewayError::Platform(format!(
+                    "No adapter registered for platform: {}",
+                    incoming.platform
+                )));
+            };
+            let draft = incoming
+                .is_dm
+                .then(|| adapter.direct_reply_draft(&incoming.chat_id, reply_thread_id))
+                .flatten();
+            self.stream_agent_reply(messages, runtime_context, &mut notes, draft)
                 .await
         } else {
             let Some(result) = self
@@ -156,60 +147,24 @@ impl Gateway {
 
     async fn stream_agent_reply(
         &self,
-        incoming: &IncomingMessage,
         messages: Vec<Message>,
         context: GatewayRuntimeContext,
         notes: &mut Vec<String>,
         draft: Option<hermes_core::traits::ReplyDraft<'_>>,
     ) -> Result<String, GatewayError> {
-        if let Some(draft) = draft {
-            let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
-            tokio::pin!(reply);
-            return tokio::select! {
-                biased;
-                response = &mut reply => response,
-                () = draft.run => reply.await,
-            };
+        let Some(draft) = draft else {
+            // Without a draft to update, each partial text would be one more permanent message.
+            return self
+                .run_streaming_handler(messages, context, notes, Arc::new(|_| {}))
+                .await;
+        };
+        let reply = self.run_streaming_handler(messages, context, notes, draft.on_chunk);
+        tokio::pin!(reply);
+        tokio::select! {
+            biased;
+            response = &mut reply => response,
+            () = draft.run => reply.await,
         }
-        let stream_handle = self
-            .stream_manager
-            .start_stream(&incoming.platform, &incoming.chat_id)
-            .await;
-        let stream_id = stream_handle.id;
-        let stream_manager = self.stream_manager.clone();
-        let chat_id = incoming.chat_id.clone();
-        let thread_id = Self::reply_thread_id(incoming).map(str::to_owned);
-        let adapter = self.adapters.read().await.get(&incoming.platform).cloned();
-        let sid = stream_id.clone();
-        let on_chunk: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |chunk: String| {
-            let sm = stream_manager.clone();
-            let sid = sid.clone();
-            let chat_id = chat_id.clone();
-            let thread_id = thread_id.clone();
-            let adapter = adapter.clone();
-            tokio::spawn(async move {
-                if sm.update_stream(&sid, &chunk).await != Some(true) {
-                    return;
-                }
-                if let (Some(content), Some(adapter)) = (sm.get_stream_content(&sid).await, adapter)
-                {
-                    let _ = adapter
-                        .send_message_with_options(
-                            &chat_id,
-                            &content,
-                            None,
-                            SendMessageOptions::non_conversational_threaded(thread_id.as_deref()),
-                        )
-                        .await;
-                }
-            });
-        });
-
-        let result = self
-            .run_streaming_handler(messages, context, notes, on_chunk)
-            .await;
-        self.stream_manager.finish_stream(&stream_id).await;
-        result
     }
 
     async fn run_streaming_handler(
@@ -832,25 +787,15 @@ impl Gateway {
                 Err(GatewayError::Platform(error.into()))
             });
 
-            match result {
+            let text = match result {
                 Ok(result) => {
                     if !manager.complete(&task_id_for_task, result.clone()) {
                         return;
                     }
-                    if let Some(adapter) = adapters.get(&platform) {
-                        let prefix = if isolated_context {
-                            "💬 /btw result".to_string()
-                        } else {
-                            format!("✅ Background task {notify_task_id} completed")
-                        };
-                        let _ = adapter
-                            .send_message_with_options(
-                                &chat_id,
-                                &format!("{prefix}:\n{result}"),
-                                None,
-                                SendMessageOptions::notify_threaded(thread_id.as_deref()),
-                            )
-                            .await;
+                    if isolated_context {
+                        format!("💬 /btw result:\n{result}")
+                    } else {
+                        format!("✅ Background task {notify_task_id} completed:\n{result}")
                     }
                 }
                 Err(err) => {
@@ -858,22 +803,20 @@ impl Gateway {
                     if !manager.fail(&task_id_for_task, error.clone()) {
                         return;
                     }
-                    if let Some(adapter) = adapters.get(&platform) {
-                        let prefix = if isolated_context {
-                            "❌ /btw failed".to_string()
-                        } else {
-                            format!("❌ Background task {notify_task_id} failed")
-                        };
-                        let _ = adapter
-                            .send_message_with_options(
-                                &chat_id,
-                                &format!("{prefix}: {error}"),
-                                None,
-                                SendMessageOptions::notify_threaded(thread_id.as_deref()),
-                            )
-                            .await;
+                    if isolated_context {
+                        format!("❌ /btw failed: {error}")
+                    } else {
+                        format!("❌ Background task {notify_task_id} failed: {error}")
                     }
                 }
+            };
+            let Some(adapter) = adapters.get(&platform) else {
+                return;
+            };
+            let options = SendMessageOptions::notify_threaded(thread_id.as_deref());
+            let sent = Self::send_through(adapter, &platform, &chat_id, &text, None, options);
+            if let Err(error) = sent.await {
+                warn!(platform, chat_id, %error, "background task message was not sent");
             }
         });
 
@@ -1091,11 +1034,23 @@ impl Gateway {
         let adapter = self.get_adapter(platform).await.ok_or_else(|| {
             GatewayError::Platform(format!("No adapter registered for platform: {}", platform))
         })?;
+        Self::send_through(&adapter, platform, chat_id, text, parse_mode, options).await
+    }
+
+    /// Sends the images and files that `text` names natively, and the rest as text.
+    async fn send_through(
+        adapter: &Arc<dyn PlatformAdapter>,
+        platform: &str,
+        chat_id: &str,
+        text: &str,
+        parse_mode: Option<ParseMode>,
+        options: SendMessageOptions,
+    ) -> Result<(), GatewayError> {
         // Tool previews can quote attachment syntax. Keep them in the status path, since
         // native media sends bypass the adapter's non-conversational handling.
         if options.non_conversational {
             return Self::send_adapter_text_with_options(
-                &adapter, chat_id, text, parse_mode, options,
+                adapter, chat_id, text, parse_mode, options,
             )
             .await;
         }
@@ -1103,7 +1058,7 @@ impl Gateway {
         let (cleaned, images) = extract_inline_images(&without_media);
         if images.is_empty() && media_files.is_empty() {
             return Self::send_adapter_text_with_options(
-                &adapter,
+                adapter,
                 chat_id,
                 &without_media,
                 parse_mode,
@@ -1114,7 +1069,7 @@ impl Gateway {
 
         if !cleaned.is_empty() {
             Self::send_adapter_text_with_options(
-                &adapter,
+                adapter,
                 chat_id,
                 &cleaned,
                 parse_mode.clone(),
@@ -1134,7 +1089,7 @@ impl Gateway {
             .await;
             let fallback = image_fallback_text(&image.url, image.alt_text.as_deref());
             Self::finish_native_send(
-                &adapter,
+                adapter,
                 chat_id,
                 sent,
                 &image.url,
@@ -1155,7 +1110,7 @@ impl Gateway {
                     "refusing to deliver unsafe MEDIA marker path"
                 );
                 let notice = "[media attachment blocked: unsafe local file path]";
-                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
+                Self::send_fallback(adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
             let Some(validated_path) = validated_path.to_str() else {
@@ -1167,7 +1122,7 @@ impl Gateway {
                     "refusing to deliver non-UTF-8 MEDIA marker path"
                 );
                 let notice = "[media attachment blocked: non-UTF-8 local file path]";
-                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
+                Self::send_fallback(adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
 
@@ -1180,7 +1135,7 @@ impl Gateway {
             .await;
             let fallback = format!("[media attachment] {validated_path}");
             Self::finish_native_send(
-                &adapter,
+                adapter,
                 chat_id,
                 sent,
                 validated_path,

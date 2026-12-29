@@ -65,7 +65,7 @@ use hermes_cli::model_switch::{
 };
 use hermes_cli::providers::provider_capability_for;
 use hermes_cli::runtime_tool_wiring::{
-    wire_cron_scheduler_backend, wire_gateway_clarify_backend, wire_gateway_messaging_backend,
+    wire_cron_scheduler_backend, wire_gateway_messaging_backend,
 };
 use hermes_cli::terminal_backend::build_terminal_backend;
 use hermes_cli::App;
@@ -148,7 +148,6 @@ use hermes_gateway::platforms::weixin::{WeChatAdapter, WeixinConfig};
 use hermes_gateway::platforms::whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 #[cfg(feature = "gateway-whatsapp-cloud")]
 use hermes_gateway::platforms::whatsapp_cloud::{WhatsAppCloudAdapter, WhatsAppCloudConfig};
-use hermes_gateway::tool_backends::ClarifyDispatcher;
 use hermes_gateway::{
     ActiveSessionControl, DmManager, Gateway, GatewayRuntimeContext, SessionManager,
 };
@@ -204,6 +203,10 @@ mod cron_inbox;
 mod isolated_test_profile;
 #[cfg(test)]
 mod test_home_guard;
+#[cfg(test)]
+#[cfg(windows)]
+#[path = "main/windows_bin_cov_tests.rs"]
+mod windows_bin_cov_tests;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

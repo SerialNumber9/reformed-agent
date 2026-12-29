@@ -23,12 +23,13 @@ async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
                 lines.next(),
                 Some(format!("Recent log files in {}:", logs.display()).as_str())
             );
-            for index in (2..14).rev() {
+            // The newest file comes first, whatever its name.
+            for index in 0..12 {
                 assert_eq!(lines.next(), Some(format!("  - {index:02}.log").as_str()));
             }
             assert_eq!(
                 lines.next(),
-                Some("Use `hermes logs` for full tail output.")
+                Some("Use `reformed logs` for full tail output.")
             );
             assert_eq!(lines.next(), None);
 
@@ -52,7 +53,10 @@ async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
 
     fs::create_dir_all(logs.join("zzz-directory")).expect("create logs fixture");
     for index in 0..14 {
-        fs::write(logs.join(format!("{index:02}.log")), b"fixture").expect("write log fixture");
+        let log = fs::File::create(logs.join(format!("{index:02}.log"))).expect("write log fixture");
+        let written = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * index);
+        log.set_times(fs::FileTimes::new().set_modified(written))
+            .expect("date log fixture");
     }
     handled(handle_log_command(&mut app));
 
@@ -190,8 +194,10 @@ async fn copy_and_paste_report_clipboard_outcomes() {
                 "Copy skipped: no assistant message content available yet."
             );
             assert_eq!(output[1], "Copied latest assistant message (2 chars).");
-            assert!(output[2].starts_with("Clipboard unavailable ("));
-            assert!(output[2].ends_with("Copy directly from transcript as fallback."));
+            assert_eq!(
+                output[2],
+                "Clipboard unavailable (not supported). Copy directly from transcript as fallback."
+            );
             let mut entries = fs::read_dir(home.join("pastes")).expect("read paste directory");
             let file = entries
                 .next()
@@ -213,7 +219,8 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::User, "user-only text");
 
     // Keep this fixture on the path that skips accessing the real clipboard.
-    assert!(app.transcript_messages().iter().all(|message| {
+    app.push_ui_assistant("printed by a command");
+    assert!(app.messages.iter().all(|message| {
         message.role != hermes_core::MessageRole::Assistant
             || message
                 .content
@@ -227,13 +234,14 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::Assistant, " λ🦀 ");
     add_message(&mut app, hermes_core::MessageRole::Assistant, "\n");
     add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
+    app.push_ui_assistant("printed by a later command");
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Ok(())
+        Ok(crate::terminal_clipboard::Copied::Clipboard)
     }));
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Err(arboard::Error::ClipboardNotSupported)
+        Err("not supported".to_string())
     }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
     handled(handle_paste_command_with(&mut app, &[], || {
@@ -257,6 +265,10 @@ async fn quota_diagnostics_report_credential_names_without_values() {
         |_, output| {
             assert_eq!(output.len(), 2);
             let report = output[0];
+            assert!(report.starts_with("Gemini sign-in check\n"), "{report}");
+            assert!(report.contains(
+                "  - quota: not shown here; see your Google account for what you have left."
+            ));
             assert!(report.contains("  - active provider: google-gemini-cli\n"));
             assert!(report.contains("  - gemini creds in env: yes (GOOGLE_API_KEY)\n"));
             assert!(report.contains("  - oauth state file: missing\n"));
@@ -293,7 +305,7 @@ async fn pairing_commands_report_an_empty_store_and_unknown_devices() {
             assert_eq!(output.len(), 8);
             assert_eq!(
                 output[0],
-                "No pending devices to approve. Use `hermes pairing list` for full inventory."
+                "No pending devices to approve. Use `reformed pairing list` for full inventory."
             );
             assert_eq!(output[1], "Approved 0 pending device(s).");
             assert!(output[2].starts_with("Approve failed: "));

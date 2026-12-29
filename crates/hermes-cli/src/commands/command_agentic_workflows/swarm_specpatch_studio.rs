@@ -13,9 +13,11 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         "status" => {
             let policy = load_quorum_policy()?;
             let runtime = swarm_runtime_status();
-            let artifact_path = latest_quorum_artifact_path(app)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none yet)".to_string());
+            let artifact_path = match latest_quorum_artifact(app, false).await {
+                Ok(Some((path, _))) => path.display().to_string(),
+                Ok(None) => "(none yet)".to_string(),
+                Err(reason) => reason,
+            };
             let mut out = String::new();
             let _ = writeln!(out, "Swarm runtime");
             let _ = writeln!(out, "engine={}", runtime.engine);
@@ -68,7 +70,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(
                 app,
                 format!(
-                    "Swarm execution plan\n{}\n\nUsage: /swarm run [passes] [mode]\nmode: concurrent|sequential|graph",
+                    "Swarm execution plan\n{}\n\nUsage: /swarm run [passes]\nThe mode describes this plan only. A run asks the models one after another.",
                     pretty
                 ),
             );
@@ -78,11 +80,13 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 .get(1)
                 .and_then(|raw| raw.trim().parse::<usize>().ok())
                 .map(|v| v.clamp(1, 64));
-            let mode = if pass_override.is_some() {
-                parse_swarm_mode(args.get(2).copied())
-            } else {
-                parse_swarm_mode(args.get(1).copied())
-            };
+            if args.len() > 1 + usize::from(pass_override.is_some()) {
+                emit_command_output(
+                    app,
+                    "Usage: /swarm run [passes]\nNothing was started. A run always asks the models one after another, so it takes no mode.",
+                );
+                return Ok(CommandResult::Handled);
+            }
             if let Some(passes) = pass_override {
                 std::env::set_var("HERMES_QUORUM_VOTER_PASSES", passes.to_string());
             }
@@ -99,8 +103,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(
                 app,
                 format!(
-                    "Swarm run armed.\nmode={}\npass_cap={}\nnext user prompt will execute multi-voter fan-out + synthesis and persist an artifact.",
-                    mode.as_str(),
+                    "Swarm run armed.\npass_cap={}\nnext user prompt will execute multi-voter fan-out + synthesis and persist an artifact.",
                     read_swarm_pass_cap(),
                 ),
             );
@@ -111,40 +114,43 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(app, "Swarm run canceled. Pending one-shot fan-out was disarmed.");
         }
         "artifact" => {
-            let Some(path) = latest_quorum_artifact_path(app) else {
-                emit_command_output(app, "No swarm/quorum artifact exists yet for this runtime.");
-                return Ok(CommandResult::Handled);
+            let global = match &args[1..] {
+                [] => false,
+                [scope] if scope.eq_ignore_ascii_case("global") => true,
+                _ => {
+                    emit_command_output(app, "Usage: /swarm artifact [global]");
+                    return Ok(CommandResult::Handled);
+                }
             };
-            let summary = tokio::fs::read_to_string(&path).await
-                .ok()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .map(|v| {
-                    let session_id = v
+            let output = match latest_quorum_artifact(app, global).await {
+                Ok(Some((path, value))) => {
+                    let session_id = value
                         .get("session_id")
-                        .and_then(|x| x.as_str())
+                        .and_then(|id| id.as_str())
                         .unwrap_or("unknown");
-                    let saved_at = v
+                    let saved_at = value
                         .get("saved_at")
                         .and_then(|x| x.as_str())
                         .unwrap_or("unknown");
-                    let voters = v
+                    let voters = value
                         .get("voters")
                         .and_then(|x| x.as_array())
-                        .map(|arr| arr.len())
-                        .unwrap_or(0);
-                    format!("session_id={session_id}\nsaved_at={saved_at}\nvoters={voters}")
-                })
-                .unwrap_or_else(|| "(unable to parse artifact summary)".to_string());
-            emit_command_output(
-                app,
-                format!("Latest swarm artifact\npath={}\n{}", path.display(), summary),
-            );
+                        .map_or(0, |arr| arr.len());
+                    format!(
+                        "Latest swarm artifact\npath={}\nsession_id={session_id}\nsaved_at={saved_at}\nvoters={voters}",
+                        path.display()
+                    )
+                }
+                Ok(None) => "No swarm/quorum artifact exists in this scope.".to_string(),
+                Err(reason) => reason,
+            };
+            emit_command_output(app, output);
         }
         "on" | "off" | "enable" | "disable" | "true" | "false" | "1" | "0" | "voters"
         | "models" => return handle_quorum_command(app, args).await,
         _ => emit_command_output(
             app,
-            "Usage: /swarm [status|plan [mode]|run [passes] [mode]|cancel|artifact|on|off|voters <2..8>|models <a,b,c>]",
+            "Usage: /swarm [status|plan [mode]|run [passes] [mode]|cancel|artifact [global]|on|off|voters <2..8>|models <a,b,c>]",
         ),
     }
     Ok(CommandResult::Handled)
@@ -177,7 +183,7 @@ fn slash_command_payload_from_history(app: &App, cmd: &str, args: &[&str]) -> St
 }
 
 async fn run_shell_capture(command: &str) -> Result<(i32, String, String), AgentError> {
-    let output = tokio::process::Command::new("bash")
+    let output = tokio::process::Command::new(hermes_tools::tools::code_execution::host_bash())
         .arg("-lc")
         .arg(command)
         .stdin(Stdio::null())
@@ -193,6 +199,58 @@ async fn run_shell_capture(command: &str) -> Result<(i32, String, String), Agent
     Ok((code, stdout, stderr))
 }
 
+/// Splits a `/specpatch` line into commands at each `|` outside quotes. A
+/// quoted or escaped bar and `||` stay in their command, and quotes around a
+/// whole command are taken off. `None` when a quote is not closed.
+fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut command = String::new();
+    let mut quote = None;
+    // Where the command's first quote closes. `'\''` is a quote inside the text.
+    let mut closed = None;
+    let mut chars = payload.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '|') if chars.next_if_eq(&'|').is_none() => {
+                commands.push((std::mem::take(&mut command), closed.take()));
+                continue;
+            }
+            (None, '|') => command.push('|'),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), _) if c == open => {
+                quote = None;
+                if c == '"' || !chars.clone().take(3).eq(['\\', '\'', '\'']) {
+                    closed.get_or_insert(command.len());
+                }
+            }
+            (None | Some('"'), '\\') => {
+                command.push(c);
+                command.extend(chars.next());
+                continue;
+            }
+            _ => {}
+        }
+        command.push(c);
+    }
+    commands.push((command, closed));
+    let unquoted = |(command, closed): &(String, Option<usize>)| {
+        let text = command.trim();
+        let whole = text.starts_with(['"', '\''])
+            && closed.is_some_and(|at| at + 1 == command.trim_end().len());
+        match shlex::split(text).as_deref() {
+            Some([only]) if whole => only.clone(),
+            _ => text.to_string(),
+        }
+    };
+    quote.is_none().then(|| {
+        commands
+            .iter()
+            .map(unquoted)
+            .filter(|command| !command.is_empty())
+            .collect()
+    })
+}
+
 async fn handle_specpatch_command(
     app: &mut App,
     args: &[&str],
@@ -201,15 +259,17 @@ async fn handle_specpatch_command(
     if payload.is_empty() {
         emit_command_output(
             app,
-            "Usage: /specpatch <verify_cmd> | <candidate_cmd_1> | <candidate_cmd_2> ...",
+            "Usage: /specpatch <verify_cmd> | <candidate_cmd_1> | <candidate_cmd_2> ...\nPut quotes around a command that has a | in it: \"cargo test | tee test.log\" | \"git apply fix.patch\"",
         );
         return Ok(CommandResult::Handled);
     }
-    let segments: Vec<String> = payload
-        .split('|')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let Some(segments) = split_specpatch_commands(&payload) else {
+        emit_command_output(
+            app,
+            "A quote is not closed, so nothing was run. Close it, then run /specpatch again.",
+        );
+        return Ok(CommandResult::Handled);
+    };
     if segments.len() < 2 {
         emit_command_output(
             app,
@@ -279,6 +339,9 @@ async fn handle_specpatch_command(
             winner = Some(candidate.clone());
             break;
         }
+        out.push_str(
+            "    Anything this candidate changed is still in place, and later candidates run on top of it.\n",
+        );
     }
 
     if let Some(chosen) = winner {

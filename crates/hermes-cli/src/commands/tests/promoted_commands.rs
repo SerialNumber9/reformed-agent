@@ -107,35 +107,52 @@
         handle_slash_command(&mut app, "/memory", &["reset"])
             .await
             .unwrap();
-        assert!(latest_ui_assistant_text(&app).contains("Use `hermes memory status|setup|off|reset`"));
+        assert!(latest_ui_assistant_text(&app).contains("Use `reformed memory status|setup|off|reset`"));
         assert!(marker.is_file());
         assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "legacy fixture");
     }
 
     #[tokio::test]
-    async fn local_slash_cron_reports_the_persisted_job_count() {
+    async fn local_slash_cron_lists_the_scheduled_jobs() {
         if !crate::isolated_test_profile::enter(
-            "commands::tests::local_slash_cron_reports_the_persisted_job_count",
+            "commands::tests::local_slash_cron_lists_the_scheduled_jobs",
         ) {
             return;
         }
         let home = hermes_config::hermes_home();
         let mut app = build_test_app_with_stream(&home).await;
-        let cron_dir = home.join("cron");
-        std::fs::create_dir_all(&cron_dir).unwrap();
-        let jobs = cron_dir.join("jobs.json");
+        let manage = "To add, change, pause or remove a job, use `reformed cron` in a shell.";
+        assert_eq!(
+            command_output(&mut app, "/cron", &[]).await,
+            format!("No scheduled jobs.\n{manage}")
+        );
 
-        let result = handle_slash_command(&mut app, "/cron", &[]).await.unwrap();
-        assert_eq!(result, CommandResult::Handled);
-        assert!(latest_ui_assistant_text(&app).contains("Persisted jobs: 0"));
-
-        let data = r#"[{"name":"fixture-a"},{"name":"fixture-b"}]"#;
-        std::fs::write(&jobs, data).unwrap();
-        handle_slash_command(&mut app, "/cron", &[]).await.unwrap();
-        let output = latest_ui_assistant_text(&app);
-        assert!(output.contains("Persisted jobs: 2"));
-        assert!(output.contains(&cron_dir.display().to_string()));
-        assert_eq!(std::fs::read_to_string(&jobs).unwrap(), data);
+        let mut named = hermes_cron::CronJob::new("0 9 * * *", "Water the plants");
+        named.id = "job-a".into();
+        named.name = Some("Morning reminder".into());
+        let next = hermes_core::time::rfc3339(named.next_run.unwrap());
+        let mut paused = hermes_cron::CronJob::new("0 9 * * *", "Close the windows");
+        paused.id = "job-b".into();
+        paused.status = hermes_cron::JobStatus::Paused;
+        paused.next_run = None;
+        for job in [paused, named] {
+            app.cron_scheduler.create_job(job).await.unwrap();
+        }
+        let paused_next = app
+            .cron_scheduler
+            .list_jobs()
+            .await
+            .into_iter()
+            .find(|job| job.id == "job-b")
+            .unwrap()
+            .next_run
+            .map_or_else(|| "none".to_string(), hermes_core::time::rfc3339);
+        assert_eq!(
+            command_output(&mut app, "/cron", &[]).await,
+            format!(
+                "Scheduled jobs (2):\n  job-a  [0 9 * * *]  Active  next run: {next}  Morning reminder\n  job-b  [0 9 * * *]  Paused  next run: {paused_next}  Close the windows\n{manage}"
+            )
+        );
     }
 
     #[tokio::test]
@@ -187,7 +204,8 @@
         let _home_guard = TempHomeGuard::new(tmp.path());
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
-        handle_steer_command(&mut app, &["focus", "on", "repo", "map"]).expect("set steer");
+        let steer = handle_slash_command(&mut app, "/steer", &["focus", "on", "repo", "map"]).await;
+        assert_eq!(steer.expect("set steer"), CommandResult::Handled);
         assert_eq!(
             current_session_steer(&app).as_deref(),
             Some("focus on repo map")
@@ -684,7 +702,7 @@
         let result = handle_gquota_command(&mut app, &[]).await.expect("gquota");
         assert_eq!(result, CommandResult::Handled);
         let output = latest_ui_assistant_text(&app);
-        assert!(output.contains("Gemini quota/auth diagnostics"));
+        assert!(output.contains("Gemini sign-in check"));
         assert!(output.contains("active provider:"));
     }
 
@@ -708,7 +726,7 @@
 
         let result = handle_image_command(&mut app, &[" "]).expect("blank image path");
         assert_eq!(result, CommandResult::Handled);
-        assert!(latest_ui_assistant_text(&app).contains("Usage: /image <path> | /image clear"));
+        assert!(latest_ui_assistant_text(&app).contains("Usage: /image <path> [question] | /image clear"));
         assert_eq!(app.pending_image_hint(), Some(missing));
 
         let existing = tmp.path().join("fixture image.png");
@@ -889,15 +907,13 @@
         for (subcommand, expected) in [
             (
                 "refresh",
-                "Code index refresh is automatic while the agent executes tool calls. \
-                 Queue a focused analysis with `/plan <task>` if you want a deliberate repo-map rebuild now.",
+                "There is nothing to refresh by hand. When the code index is on, it is brought up to date at the start of each turn.",
             ),
             (
                 "help",
-                "Usage: /lsp [status|refresh]\n  status   show code-index + LSP context configuration\n  \
-                 refresh  explain how to trigger a fresh index pass",
+                "Usage: /lsp [status]\n  status   show code-index + LSP context configuration",
             ),
-            ("unknown", "Usage: /lsp [status|refresh]"),
+            ("unknown", "Usage: /lsp [status]"),
         ] {
             let before = app.ui_messages.len();
             let result = handle_slash_command(&mut app, "/lsp", &[subcommand])
@@ -1326,6 +1342,39 @@
     }
 
     #[tokio::test]
+    async fn local_slash_title_is_saved_and_survives_the_next_save() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::local_slash_title_is_saved_and_survives_the_next_save",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        let mut app = build_test_app_with_stream(&home).await;
+
+        for (args, expected) in [
+            (&[][..], "No session title."),
+            (&["Herons"][..], "This session is not saved yet."),
+        ] {
+            handle_slash_command(&mut app, "/title", args).await.unwrap();
+            let text = latest_ui_assistant_text(&app);
+            assert!(text.starts_with(expected), "{text}");
+        }
+
+        app.messages.push(hermes_core::Message::user("Count the herons."));
+        let long = "é".repeat(100);
+        for (args, expected) in [
+            (&["Night", "herons "][..], "Session title saved: Night herons"),
+            (&["a", &long], "That title is too long. Use 100 characters at most."),
+            (&[], "Session title: Night herons"),
+            (&[&long], &format!("Session title saved: {long}")),
+        ] {
+            app.persist_session_snapshot(None).unwrap();
+            handle_slash_command(&mut app, "/title", args).await.unwrap();
+            assert_eq!(latest_ui_assistant_text(&app), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn local_slash_verbose_reports_the_active_tracing_level() {
         use tracing::instrument::WithSubscriber;
 
@@ -1356,43 +1405,52 @@
         let mut app = build_test_app_with_stream(&home).await;
 
         for (level, expected) in [
-            (tracing::Level::INFO, "Verbose mode: ON"),
-            (tracing::Level::DEBUG, "Verbose mode: OFF"),
+            (
+                tracing::Level::WARN,
+                "Detailed logging is off. To turn it on, start again with `reformed -v`.",
+            ),
+            (tracing::Level::INFO, "Detailed logging is on for this session."),
         ] {
             let result = handle_slash_command(&mut app, "/verbose", &[])
                 .with_subscriber(LogLevel(level))
                 .await
                 .expect("execute verbose command");
             assert_eq!(result, CommandResult::Handled);
-            let text = latest_ui_assistant_text(&app);
-            assert!(text.starts_with(expected), "{text}");
-            assert!(text.contains("Runtime log level changes require restart"), "{text}");
+            assert_eq!(latest_ui_assistant_text(&app), expected);
         }
     }
 
     #[tokio::test]
-    async fn local_slash_yolo_restores_approval_after_two_toggles() {
+    async fn commands_missing_from_this_version_say_so_and_stay_out_of_help() {
         if !crate::isolated_test_profile::enter(
-            "commands::tests::local_slash_yolo_restores_approval_after_two_toggles",
+            "commands::tests::commands_missing_from_this_version_say_so_and_stay_out_of_help",
         ) {
             return;
         }
-        let home = hermes_config::hermes_home();
-        let mut app = build_test_app_with_stream(&home).await;
-        let mut config = (*app.config).clone();
-        config.approval.require_approval = true;
-        app.config = std::sync::Arc::new(config);
-
-        for (require_approval, expected) in [
-            (false, "YOLO mode: ON"),
-            (true, "YOLO mode: OFF"),
+        let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+        let status_bar =
+            "The status bar is always shown. Use `/battery` to show or hide the battery level in it.";
+        for (command, expected) in [
+            (
+                "/handoff",
+                "This version cannot hand a session to a chat platform. Carry on here, or start a new chat on that platform.",
+            ),
+            ("/statusbar", status_bar),
+            ("/sb", status_bar),
+            ("/footer", status_bar),
+            ("/indicator", status_bar),
+            (
+                "/yolo",
+                "Your approval setting still applies, and this command does not change it. Use `/approvals` to see or change it.",
+            ),
+            (
+                "/fixture-unknown",
+                "Unknown command: /fixture-unknown. Type /help for available commands.",
+            ),
         ] {
-            let result = handle_slash_command(&mut app, "/yolo", &[])
-                .await
-                .expect("execute approval toggle");
-            assert_eq!(result, CommandResult::Handled);
-            assert_eq!(app.config.approval.require_approval, require_approval);
-            let text = latest_ui_assistant_text(&app);
-            assert!(text.starts_with(expected), "{text}");
+            assert_eq!(command_output(&mut app, command, &["telegram"]).await, expected);
+            assert!(SLASH_COMMANDS.iter().all(|(name, _)| *name != command));
+            assert!(!autocomplete(command).contains(&command));
         }
+        assert!(!hermes_config::hermes_home().join("handoff_requests").exists());
     }

@@ -333,12 +333,12 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "gemini",
-        model: "gemini:gemini-3.1-pro-preview",
+        model: hermes_cli::model_switch::GEMINI_SETUP_DEFAULT_MODEL,
         label: "Google AI Studio Gemini (API key)",
     },
     SetupModelOption {
         provider: "vertex",
-        model: "vertex:google/gemini-3-flash-preview",
+        model: hermes_cli::model_switch::VERTEX_SETUP_DEFAULT_MODEL,
         label: "Google Vertex AI (OAuth2 service account or ADC)",
     },
     SetupModelOption {
@@ -1355,8 +1355,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 env_path.display()
             );
             io::stdout().flush().ok();
-            stdin.read_line(&mut api_key).ok();
-            api_key = api_key.trim().to_string();
+            api_key = hermes_cli::secret_input::read_secret_line().unwrap_or_default();
         }
     } else if !stored_provider_secret_in_vault {
         if has_selected_provider_env_key {
@@ -1373,8 +1372,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             );
         }
         io::stdout().flush().ok();
-        stdin.read_line(&mut api_key).ok();
-        api_key = api_key.trim().to_string();
+        api_key = hermes_cli::secret_input::read_secret_line().unwrap_or_default();
         // Scripted setup keeps its answers in step and sends nothing.
         if !api_key.is_empty() && stdin.is_terminal() {
             let provider = hermes_cli::setup_key_check::SetupProvider {

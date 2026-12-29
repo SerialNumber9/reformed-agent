@@ -298,13 +298,11 @@ async fn run_gateway_with_config(
                 skill_provider,
                 hermes_tools::unbound_browser(),
             );
-            let clarify_dispatcher = ClarifyDispatcher::new();
             let (msg_handler, stream_handler) = build_gateway_message_handlers(
                 Arc::new(config.clone()),
                 tool_registry.clone(),
                 terminal_backend,
                 gateway.clone(),
-                clarify_dispatcher.clone(),
             );
             gateway.set_message_handler_with_context(msg_handler).await;
             gateway
@@ -335,7 +333,9 @@ async fn run_gateway_with_config(
             let cron_scheduler = Arc::new(cron_scheduler);
             wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
-            wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
+            // No chat platform can show a question and wait for that person to answer,
+            // so the agent asks in its reply instead.
+            tool_registry.deregister("clarify");
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
             let cron_dir_display = cron_dir.display();
             let webhooks_display = webhooks_path.display();
@@ -763,7 +763,7 @@ async fn configure_platform_basic_prompts(
 
     match key {
         "discord" => {
-            let token = prompt_line("Discord bot token: ").await?;
+            let token = prompt_secret("Discord bot token: ").await?;
             // A token for another address is not sent to Discord.
             let token = if p.extra.contains_key("api_base_url") {
                 token
@@ -786,12 +786,12 @@ async fn configure_platform_basic_prompts(
             }
         }
         "slack" => {
-            let token = prompt_line("Slack bot token (xoxb-...): ").await?;
+            let token = prompt_secret("Slack bot token (xoxb-...): ").await?;
             let token = offer_bot_token_check(BotPlatform::Slack, token).await?;
             if !token.is_empty() {
                 p.token = Some(token);
             }
-            let app_token = prompt_line("Slack app token (xapp-..., optional): ").await?;
+            let app_token = prompt_secret("Slack app token (xapp-..., optional): ").await?;
             set_extra_string_if_nonempty(p, "app_token", &app_token);
             let socket_mode = prompt_yes_no("Slack use socket_mode?", true).await?;
             p.extra.insert(
@@ -805,7 +805,7 @@ async fn configure_platform_basic_prompts(
             set_extra_string_if_nonempty(p, "homeserver_url", &homeserver);
             let user_id = prompt_line("Matrix user_id (e.g. @bot:matrix.org): ").await?;
             set_extra_string_if_nonempty(p, "user_id", &user_id);
-            let token = prompt_line("Matrix access token: ").await?;
+            let token = prompt_secret("Matrix access token: ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
@@ -815,7 +815,7 @@ async fn configure_platform_basic_prompts(
         "mattermost" => {
             let server_url = prompt_line("Mattermost server_url: ").await?;
             set_extra_string_if_nonempty(p, "server_url", &server_url);
-            let token = prompt_line("Mattermost bot token: ").await?;
+            let token = prompt_secret("Mattermost bot token: ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
@@ -833,13 +833,13 @@ async fn configure_platform_basic_prompts(
             set_extra_string_if_nonempty(p, "api_url", &api_url);
         }
         "whatsapp" => {
-            let token = prompt_line("WhatsApp Cloud API token: ").await?;
+            let token = prompt_secret("WhatsApp Cloud API token: ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
             let phone_id = prompt_line("WhatsApp phone_number_id: ").await?;
             set_extra_string_if_nonempty(p, "phone_number_id", &phone_id);
-            let verify = prompt_line("WhatsApp verify_token (optional): ").await?;
+            let verify = prompt_secret("WhatsApp verify_token (optional): ").await?;
             set_extra_string_if_nonempty(p, "verify_token", &verify);
             let home = prompt_line("WhatsApp home channel (optional): ").await?;
             if !home.trim().is_empty() {
@@ -849,17 +849,17 @@ async fn configure_platform_basic_prompts(
         "dingtalk" => {
             let client_id = prompt_line("DingTalk client_id/appkey: ").await?;
             set_extra_string_if_nonempty(p, "client_id", &client_id);
-            let client_secret = prompt_line("DingTalk client_secret: ").await?;
+            let client_secret = prompt_secret("DingTalk client_secret: ").await?;
             set_extra_string_if_nonempty(p, "client_secret", &client_secret);
         }
         "feishu" => {
             let app_id = prompt_line("Feishu/Lark app_id: ").await?;
             set_extra_string_if_nonempty(p, "app_id", &app_id);
-            let app_secret = prompt_line("Feishu/Lark app_secret: ").await?;
+            let app_secret = prompt_secret("Feishu/Lark app_secret: ").await?;
             set_extra_string_if_nonempty(p, "app_secret", &app_secret);
-            let verify = prompt_line("Feishu verification_token (optional): ").await?;
+            let verify = prompt_secret("Feishu verification_token (optional): ").await?;
             set_extra_string_if_nonempty(p, "verification_token", &verify);
-            let encrypt_key = prompt_line("Feishu encrypt_key (optional): ").await?;
+            let encrypt_key = prompt_secret("Feishu encrypt_key (optional): ").await?;
             set_extra_string_if_nonempty(p, "encrypt_key", &encrypt_key);
         }
         "wecom" => {
@@ -867,21 +867,21 @@ async fn configure_platform_basic_prompts(
             set_extra_string_if_nonempty(p, "corp_id", &corp_id);
             let agent_id = prompt_line("WeCom agent_id: ").await?;
             set_extra_string_if_nonempty(p, "agent_id", &agent_id);
-            let secret = prompt_line("WeCom secret: ").await?;
+            let secret = prompt_secret("WeCom secret: ").await?;
             set_extra_string_if_nonempty(p, "secret", &secret);
         }
         "wecom_callback" => {
             let corp_id = prompt_line("WeCom callback corp_id: ").await?;
             set_extra_string_if_nonempty(p, "corp_id", &corp_id);
-            let corp_secret = prompt_line("WeCom callback corp_secret: ").await?;
+            let corp_secret = prompt_secret("WeCom callback corp_secret: ").await?;
             set_extra_string_if_nonempty(p, "corp_secret", &corp_secret);
             let agent_id = prompt_line("WeCom callback agent_id: ").await?;
             set_extra_string_if_nonempty(p, "agent_id", &agent_id);
-            let token = prompt_line("WeCom callback token: ").await?;
+            let token = prompt_secret("WeCom callback token: ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
-            let aes = prompt_line("WeCom callback encoding_aes_key: ").await?;
+            let aes = prompt_secret("WeCom callback encoding_aes_key: ").await?;
             set_extra_string_if_nonempty(p, "encoding_aes_key", &aes);
             let host = prompt_line("WeCom callback host (default 0.0.0.0): ").await?;
             set_extra_string_if_nonempty(p, "host", &host);
@@ -896,7 +896,7 @@ async fn configure_platform_basic_prompts(
         "qqbot" => {
             let app_id = prompt_line("QQBot app_id: ").await?;
             set_extra_string_if_nonempty(p, "app_id", &app_id);
-            let secret = prompt_line("QQBot client_secret: ").await?;
+            let secret = prompt_secret("QQBot client_secret: ").await?;
             set_extra_string_if_nonempty(p, "client_secret", &secret);
             let markdown = prompt_yes_no("QQBot markdown_support?", true).await?;
             p.extra.insert(
@@ -907,13 +907,13 @@ async fn configure_platform_basic_prompts(
         "bluebubbles" => {
             let server_url = prompt_line("BlueBubbles server_url: ").await?;
             set_extra_string_if_nonempty(p, "server_url", &server_url);
-            let password = prompt_line("BlueBubbles password: ").await?;
+            let password = prompt_secret("BlueBubbles password: ").await?;
             set_extra_string_if_nonempty(p, "password", &password);
         }
         "email" => {
             let username = prompt_line("Email username/address: ").await?;
             set_extra_string_if_nonempty(p, "username", &username);
-            let password = prompt_line("Email password/app password: ").await?;
+            let password = prompt_secret("Email password/app password: ").await?;
             set_extra_string_if_nonempty(p, "password", &password);
             let imap_host = prompt_line("Email imap_host: ").await?;
             set_extra_string_if_nonempty(p, "imap_host", &imap_host);
@@ -933,7 +933,7 @@ async fn configure_platform_basic_prompts(
         "sms" => {
             let sid = prompt_line("Twilio account_sid: ").await?;
             set_extra_string_if_nonempty(p, "account_sid", &sid);
-            let auth = prompt_line("Twilio auth_token: ").await?;
+            let auth = prompt_secret("Twilio auth_token: ").await?;
             set_extra_string_if_nonempty(p, "auth_token", &auth);
             let from = prompt_line("Twilio from_number (E.164): ").await?;
             set_extra_string_if_nonempty(p, "from_number", &from);
@@ -942,7 +942,7 @@ async fn configure_platform_basic_prompts(
             let base_url =
                 prompt_line("HomeAssistant base_url (e.g. http://127.0.0.1:8123): ").await?;
             set_extra_string_if_nonempty(p, "base_url", &base_url);
-            let token = prompt_line("HomeAssistant long_lived_token: ").await?;
+            let token = prompt_secret("HomeAssistant long_lived_token: ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
@@ -956,13 +956,13 @@ async fn configure_platform_basic_prompts(
             set_extra_string_if_nonempty(p, "server", &server);
             let publish_topic = prompt_line("ntfy publish topic (optional): ").await?;
             set_extra_string_if_nonempty(p, "publish_topic", &publish_topic);
-            let token = prompt_line("ntfy auth token (optional): ").await?;
+            let token = prompt_secret("ntfy auth token (optional): ").await?;
             if !token.trim().is_empty() {
                 p.token = Some(token.trim().to_string());
             }
         }
         "webhook" => {
-            let secret = prompt_line("Webhook secret: ").await?;
+            let secret = prompt_secret("Webhook secret: ").await?;
             set_extra_string_if_nonempty(p, "secret", &secret);
             let port = prompt_line("Webhook port (default 9000): ").await?;
             if let Ok(v) = port.trim().parse::<u16>() {
@@ -981,7 +981,7 @@ async fn configure_platform_basic_prompts(
                     .insert("port".to_string(), serde_json::Value::from(v));
             }
             let token =
-                prompt_line("API server auth_token (required for non-loopback host): ").await?;
+                prompt_secret("API server auth_token (required for non-loopback host): ").await?;
             set_extra_string_if_nonempty(p, "auth_token", &token);
         }
         _ => {}
@@ -1223,24 +1223,6 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
     Ok(())
-}
-
-async fn maybe_respond_pending_clarify(
-    clarify: &ClarifyDispatcher,
-    messages: &[hermes_core::Message],
-) -> Option<String> {
-    let pending = clarify.take_next().await?;
-    let answer = messages
-        .iter()
-        .rev()
-        .find_map(|m| {
-            (m.role == MessageRole::User)
-                .then(|| m.content.clone())
-                .flatten()
-        })
-        .unwrap_or_default();
-    let _ = pending.respond(answer);
-    Some("Clarification received. Continuing task execution...".to_string())
 }
 
 fn build_gateway_agent_callbacks(
@@ -1495,7 +1477,6 @@ fn build_gateway_message_handlers(
     tool_registry: Arc<ToolRegistry>,
     terminal_backend: Arc<dyn hermes_core::TerminalBackend>,
     gateway: Arc<Gateway>,
-    clarify_dispatcher: ClarifyDispatcher,
 ) -> (
     hermes_gateway::gateway::MessageHandlerWithContext,
     hermes_gateway::gateway::StreamingMessageHandlerWithContext,
@@ -1504,8 +1485,6 @@ fn build_gateway_message_handlers(
     let tool_registry_for_stream = tool_registry;
     let terminal_for_msg = terminal_backend.clone();
     let terminal_for_stream = terminal_backend;
-    let clarify_for_msg = clarify_dispatcher.clone();
-    let clarify_for_stream = clarify_dispatcher;
     let config_arc = config.clone();
     let config_arc_stream = config;
     let gateway_for_review = gateway.clone();
@@ -1516,11 +1495,7 @@ fn build_gateway_message_handlers(
             let runtime_tools = tool_registry_for_msg.clone();
             let terminal_backend = terminal_for_msg.clone();
             let gateway_for_review = gateway_for_review.clone();
-            let clarify = clarify_for_msg.clone();
             Box::pin(async move {
-                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
-                    return Ok(reply);
-                }
                 let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
                     config.as_ref(),
                     &runtime_tools,
@@ -1553,11 +1528,7 @@ fn build_gateway_message_handlers(
             let runtime_tools = tool_registry_for_stream.clone();
             let terminal_backend = terminal_for_stream.clone();
             let gateway_for_review = gateway_for_review_stream.clone();
-            let clarify = clarify_for_stream.clone();
             Box::pin(async move {
-                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
-                    return Ok(reply);
-                }
                 let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
                     config.as_ref(),
                     &runtime_tools,
@@ -1610,7 +1581,7 @@ mod gateway_command_cov_tests {
     }
 
     #[tokio::test]
-    async fn gateway_actions_clarify_callbacks_stream_chunks_and_up() {
+    async fn gateway_actions_callbacks_stream_chunks_and_up() {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg(not(target_os = "macos"))]
         {
@@ -1662,26 +1633,6 @@ mod gateway_command_cov_tests {
         .await
         .is_err());
 
-        // Clarify helper
-        let clarify = ClarifyDispatcher::new();
-        let backend = hermes_gateway::tool_backends::ChannelClarifyBackend::new(clarify.clone());
-        let ask = tokio::spawn(async move {
-            use hermes_tools::ClarifyBackend;
-            backend.ask("question?", None).await
-        });
-        while clarify.pending().await == 0 {
-            tokio::task::yield_now().await;
-        }
-        let reply =
-            maybe_respond_pending_clarify(&clarify, &[hermes_core::Message::user("answer-1")])
-                .await;
-        assert!(reply.unwrap().contains("Clarification received"));
-        assert!(ask
-            .await
-            .unwrap()
-            .unwrap()
-            .contains("\"answer\":\"answer-1\""));
-
         // Callbacks helper (empty status message returns early)
         let sessions = Arc::new(SessionManager::new(Default::default()));
         let dm = DmManager::new(
@@ -1711,43 +1662,6 @@ mod gateway_command_cov_tests {
             prepare_gateway_agent_turn(&GatewayConfig::default(), &tools, &term, &gw, &ctx, false)
                 .await;
         assert!(gateway_turn_err("boom").to_string().contains("boom"));
-
-        let clarify_h = ClarifyDispatcher::new();
-        let (msg_handler, stream_handler) = build_gateway_message_handlers(
-            Arc::new(GatewayConfig::default()),
-            tools,
-            term,
-            gw.clone(),
-            clarify_h.clone(),
-        );
-        let noop: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-        noop(String::new());
-        for is_stream in [false, true] {
-            let backend =
-                hermes_gateway::tool_backends::ChannelClarifyBackend::new(clarify_h.clone());
-            let ask = tokio::spawn(async move {
-                use hermes_tools::ClarifyBackend;
-                backend.ask("q?", None).await
-            });
-            while clarify_h.pending().await == 0 {
-                tokio::task::yield_now().await;
-            }
-            let reply = if is_stream {
-                stream_handler(
-                    vec![hermes_core::Message::user("ans")],
-                    ctx.clone(),
-                    noop.clone(),
-                )
-                .await
-                .unwrap()
-            } else {
-                msg_handler(vec![hermes_core::Message::user("ans")], ctx.clone())
-                    .await
-                    .unwrap()
-            };
-            assert!(reply.contains("Clarification received"));
-            let _ = ask.await.unwrap().unwrap();
-        }
 
         // Stream chunk helper (mute_post_response + stream_break)
         let ui_state = Mutex::new((false, false));

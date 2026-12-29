@@ -51,11 +51,7 @@ fn read_mcp_login_token(
     use std::io::{self, Write};
     print!("Token for '{}': ", crate::mcp_config::redact_display(srv));
     let _ = io::stdout().flush();
-    let mut buf = String::new();
-    io::stdin()
-        .read_line(&mut buf)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    Ok(buf.trim().to_string())
+    crate::secret_input::read_secret_line().map_err(|e| hermes_core::AgentError::Io(e.to_string()))
 }
 
 fn ensure_mcp_config_exists(mcp_config_path: &Path) -> Result<(), hermes_core::AgentError> {
@@ -114,7 +110,7 @@ fn verify_login_target_unchanged(
     let current = resolve_login_canonical_url(mcp_config_path, server_name)?;
     if current.as_ref() != expected_canonical || current_generation != expected_generation {
         return Err(hermes_core::AgentError::Config(format!(
-            "MCP server '{}' configuration changed during login; re-run `hermes mcp login`",
+            "MCP server '{}' configuration changed during login; re-run `reformed mcp login`",
             crate::mcp_config::redact_display(server_name)
         )));
     }
@@ -194,7 +190,7 @@ async fn handle_mcp_login(
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     let srv = selected.ok_or_else(|| {
         hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp login <name>".into(),
+            "Missing server name. Usage: reformed mcp login <name>".into(),
         )
     })?;
     let prepared = prepare_mcp_login(config_dir, &srv).await?;

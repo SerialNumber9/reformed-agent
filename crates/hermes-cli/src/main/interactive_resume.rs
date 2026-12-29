@@ -301,6 +301,10 @@ async fn run_kanban(cli: Cli, args: Vec<String>) -> Result<(), AgentError> {
                 .map_err(|error| AgentError::Config(error.to_string()))?;
             hermes_cli::kanban::specify_kanban(rest, &config).await?
         }
+        [action, rest @ ..] if action.eq_ignore_ascii_case("view") => {
+            hermes_cli::kanban::check_cli_verb("view").map_err(AgentError::Config)?;
+            return hermes_cli::kanban::run_kanban_view_cli(rest);
+        }
         _ => hermes_cli::commands::run_kanban_command(&arg_refs)?,
     };
     println!("{output}");
@@ -324,6 +328,7 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     let _snapshots = hold_interactive_snapshots(&cli)?;
     let _session_lock = InteractiveSessionLockGuard::acquire(&cli)?;
     let requested = requested_session_id.as_deref();
+    let personality_chosen = cli.personality.is_some();
     let payload = match load_resume_payload(&cli, requested) {
         Ok(payload) => payload,
         Err(err) if should_resume_fallback_to_fresh(requested, &err) => {
@@ -337,20 +342,23 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     };
     let mut app = App::new(cli).await?;
 
-    if let Some(model) = payload.model.clone().filter(|m| !m.trim().is_empty()) {
-        if model != app.current_model {
-            app.switch_model(&model);
-        } else {
-            app.current_model = model;
-        }
-    }
+    continue_resumed_chat(&mut app, payload, personality_chosen);
 
-    app.current_personality = payload
-        .personality
-        .clone()
-        .filter(|name| !name.trim().is_empty());
-    app.resume_session_id(hermes_cli::app::resumed_session_id(&payload.session_id));
-    app.messages = payload.messages;
+    hermes_cli::tui::run(app).await
+}
+
+/// `--personality` outranks the one the chat was saved with.
+fn continue_resumed_chat(app: &mut App, payload: ResumeSessionPayload, personality_chosen: bool) {
+    if !personality_chosen {
+        app.restore_personality(payload.personality.as_deref());
+    }
+    hermes_cli::commands::continue_saved_chat(
+        app,
+        &payload.resolved_id,
+        Some(&payload.session_id),
+        payload.messages,
+        payload.model.as_deref(),
+    );
     app.ui_messages.clear();
     app.input_history.clear();
     app.history_index = 0;
@@ -361,8 +369,6 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
         payload.source_path.display(),
         app.messages.len()
     ));
-
-    hermes_cli::tui::run(app).await
 }
 
 fn load_resume_payload(
@@ -534,7 +540,7 @@ fn parse_resume_payload_file(
             ))
         })?;
 
-    let messages = parse_resume_messages(messages_value);
+    let messages = hermes_cli::app::messages_from_rows(messages_value);
 
     Ok(ResumeSessionPayload {
         resolved_id,
@@ -843,66 +849,6 @@ fn resolve_resume_session_file(
     Ok((resolved_id, path))
 }
 
-fn parse_resume_messages(items: &[serde_json::Value]) -> Vec<hermes_core::Message> {
-    let mut messages = Vec::new();
-    for item in items {
-        let role = item
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("user")
-            .trim()
-            .to_ascii_lowercase();
-        let content = item
-            .get("content")
-            .or_else(|| item.get("text"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let message = match role.as_str() {
-            "system" => (!content.is_empty()).then(|| hermes_core::Message::system(content)),
-            "assistant" => {
-                let tool_calls = item.get("tool_calls").and_then(|value| {
-                    serde_json::from_value::<Vec<hermes_core::ToolCall>>(value.clone()).ok()
-                });
-                match tool_calls {
-                    Some(calls) => Some(hermes_core::Message::assistant_with_tool_calls(
-                        (!content.is_empty()).then_some(content),
-                        calls,
-                    )),
-                    None => (!content.is_empty()).then(|| hermes_core::Message::assistant(content)),
-                }
-            }
-            "tool" => {
-                let supplied_id = item.get("tool_call_id").and_then(|v| v.as_str());
-                let has_text = item
-                    .get("content")
-                    .is_some_and(serde_json::Value::is_string);
-                (!content.is_empty() || (has_text && supplied_id.is_some_and(|id| !id.is_empty())))
-                    .then(|| {
-                        hermes_core::Message::tool_result(
-                            supplied_id.unwrap_or("tool_call"),
-                            content,
-                        )
-                    })
-            }
-            _ => (!content.is_empty()).then(|| hermes_core::Message::user(content)),
-        };
-        if let Some(mut message) = message {
-            message.name = item
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            message.reasoning_content = item
-                .get("reasoning_content")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            messages.push(message);
-        }
-    }
-    messages
-}
-
 fn extract_session_objective(messages: &[hermes_core::Message]) -> Option<String> {
     const SESSION_OBJECTIVE_PREFIX: &str = "[SESSION_OBJECTIVE] ";
     messages.iter().find_map(|message| {
@@ -947,6 +893,90 @@ mod interactive_resume_cov_tests {
         assert!(hold_interactive_snapshots(&cli).is_err());
         drop(prune);
         assert!(hold_interactive_snapshots(&cli).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_resumed_chat_uses_the_chosen_saved_or_configured_personality() {
+        if !crate::isolated_test_profile::enter(
+            "interactive_resume_cov_tests::a_resumed_chat_uses_the_chosen_saved_or_configured_personality",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::fs::write(home.join("config.yaml"), "personality: coder\n").unwrap();
+        let plain = cli_with_dir(&home);
+        let mut chosen = plain.clone();
+        chosen.personality = Some("concise".into());
+        let sessions = hermes_state_root(&plain).join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (cli, saved, expected) in [
+            (&plain, None, "coder"),
+            (&plain, Some("technical"), "technical"),
+            (&chosen, None, "concise"),
+            (&chosen, Some("technical"), "concise"),
+        ] {
+            let chat = serde_json::json!({
+                "session_info": {"session_id": "source", "personality": saved},
+                "messages": [{"role": "User", "content": "question"}],
+            });
+            std::fs::write(sessions.join("source.json"), chat.to_string()).unwrap();
+            let mut app = App::new(cli.clone()).await.unwrap();
+            let payload = load_resume_payload(cli, Some("source")).unwrap();
+
+            continue_resumed_chat(&mut app, payload, cli.personality.is_some());
+
+            assert_eq!(app.current_personality.as_deref(), Some(expected));
+            assert_eq!(app.agent.config.personality.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn resuming_a_named_copy_leaves_the_chat_it_came_from_alone() {
+        if !crate::isolated_test_profile::enter(
+            "interactive_resume_cov_tests::resuming_a_named_copy_leaves_the_chat_it_came_from_alone",
+        ) {
+            return;
+        }
+        let cli = cli_with_dir(&hermes_config::hermes_home());
+        let sessions = hermes_state_root(&cli).join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (name, question) in [
+            ("source", "later question"),
+            ("checkpoint", "checkpoint question"),
+        ] {
+            let chat = serde_json::json!({
+                "session_info": {"session_id": "source", "model": "moa:default"},
+                "messages": [{"role": "User", "content": question}],
+            });
+            std::fs::write(sessions.join(format!("{name}.json")), chat.to_string()).unwrap();
+        }
+        let source = std::fs::read(sessions.join("source.json")).unwrap();
+
+        for (name, question, keeps_id) in [
+            ("checkpoint", "checkpoint question", false),
+            ("source", "later question", true),
+        ] {
+            let mut app = App::new(cli.clone()).await.unwrap();
+            let started = sessions.join(format!("{}.json", app.session_id));
+            assert!(started.exists(), "{name}");
+
+            let payload = load_resume_payload(&cli, Some(name)).unwrap();
+            continue_resumed_chat(&mut app, payload, false);
+
+            assert_eq!(app.session_id == "source", keeps_id, "{name}");
+            assert_eq!(app.messages, [hermes_core::Message::user(question)]);
+            assert_eq!(app.current_model, "moa:default", "{name}");
+            // The empty chat from the start is gone, and this one can be resumed at once.
+            assert!(!started.exists(), "{name}");
+            let payload = load_resume_payload(&cli, Some(&app.session_id)).unwrap();
+            assert_eq!(payload.messages, app.messages, "{name}");
+            assert_eq!(payload.model.as_deref(), Some("moa:default"), "{name}");
+            assert_eq!(
+                std::fs::read(sessions.join("source.json")).unwrap(),
+                source,
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
-[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/reformed-agent/)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/reformed-agent/) [![Watch a one-minute video tour of reformed-agent](https://gitdiagram.com/video-badge.svg)](https://gitdiagram.com/yungsnat/reformed-agent/video)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
@@ -333,9 +333,11 @@ For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
 to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
-Docker Compose mounts one existing profile into the gateway. Its dashboard command
-enables the local API before starting that same gateway. Select the profile before
-running `docker compose up`. If an override still declares a separate dashboard,
+Docker Compose mounts one existing profile into the gateway and runs only the
+gateway. It no longer uses the host's network, so
+[check what to change](./website/docs/user-guide/docker.md#compose-no-longer-uses-the-host-network)
+before you upgrade. Select the profile before running `docker compose up`. If an
+override still declares a separate dashboard,
 [remove that service before upgrading](./docs/security/network-egress-isolation.md#upgrading-an-existing-override).
 
 Stop schedulers sharing a job store and upgrade them together. Older versions
@@ -356,7 +358,8 @@ editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
 When registering the cron tool, bind the trusted caller with
 `ScheduledCronjobBackend::new(scheduler).with_creator(owner)`. Build `owner`
 from the caller’s identity and allowed tools at registration. An unbound
-backend can still list jobs but refuses to create one.
+backend refuses every action. A local CLI owner manages every job, and any
+other owner manages only the jobs recorded as theirs.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The
@@ -794,7 +797,7 @@ Key operator commands:
 /model why-not --cap tools,reasoning --min-context 200000
 /swarm status
 /swarm plan graph
-/swarm run 4 sequential
+/swarm run 4
 
 # Deterministic trace controls
 /raw trace status
