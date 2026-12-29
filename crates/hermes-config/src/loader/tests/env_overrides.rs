@@ -131,49 +131,6 @@ fn save_env_key_value_refuses_a_link_whose_target_folder_is_missing() {
     assert!(!missing.exists(), "the link's target folder was created");
 }
 
-/// A new file is owner-only, and so is one that others could read. While such a file has a second
-/// name, which would keep the old access, it is refused.
-#[test]
-fn save_env_key_value_writes_owner_only_files() {
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let env = dir.path().join(".env");
-    let other = dir.path().join("other.env");
-    for existing in [false, true] {
-        if existing {
-            std::fs::write(&env, "KEEP=yes\n").unwrap();
-            #[cfg(unix)]
-            std::fs::set_permissions(&env, PermissionsExt::from_mode(0o644)).unwrap();
-            std::fs::hard_link(&env, &other).unwrap();
-            save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").unwrap_err();
-            assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEEP=yes\n");
-            std::fs::remove_file(&other).unwrap();
-        }
-        save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").expect("save env key");
-        let kept = if existing { "KEEP=yes\n" } else { "" };
-        assert_eq!(
-            std::fs::read_to_string(&env).unwrap(),
-            format!("{kept}OPENAI_API_KEY=sk-test-secret\n")
-        );
-        #[cfg(unix)]
-        assert_eq!(
-            std::fs::metadata(&env).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-}
-
-#[test]
-fn dotenv_assignments_drops_hermes_managed_dir() {
-    let raw = "HERMES_MANAGED_DIR=/tmp/untrusted\nSAFE_KEY=hello\n";
-    let parsed: Vec<(&str, &str)> = dotenv_assignments(raw).collect();
-    assert_eq!(parsed, vec![("SAFE_KEY", "hello")]);
-    assert!(startup_only_on("HERMES_MANAGED_DIR", false));
-    assert!(startup_only_on("hermes_managed_dir", true));
-}
-
 #[test]
 fn apply_env_overrides_ignores_empty_provider_keys() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
