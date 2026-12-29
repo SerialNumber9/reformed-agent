@@ -378,4 +378,69 @@ mod weixin_image_url_tests {
             "expected >= 600s session-expired retry delay, got {elapsed:?}"
         );
     }
+
+    #[tokio::test]
+    async fn read_bounded_media_response_rejects_oversized_content_length_and_streamed_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1. Oversized Content-Length (cap = 64)
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s1.read(&mut buf).await;
+            let _ = s1
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n")
+                .await;
+            drop(s1);
+
+            // 2. Chunked streamed body exceeding cap (no Content-Length)
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let _ = s2.read(&mut buf).await;
+            let chunk = "a".repeat(48);
+            let chunked = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+                 {:x}\r\n{chunk}\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
+                chunk.len(),
+                chunk.len()
+            );
+            let _ = s2.write_all(chunked.as_bytes()).await;
+            let _ = s2.shutdown().await;
+
+            // 3. Valid body within cap
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let _ = s3.read(&mut buf).await;
+            let _ = s3
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                )
+                .await;
+            let _ = s3.shutdown().await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/media");
+
+        let resp1 = client.get(&url).send().await.unwrap();
+        let err1 = WeChatAdapter::read_bounded_media_response(resp1, 64)
+            .await
+            .expect_err("oversized Content-Length must fail");
+        assert!(err1.to_string().contains("Content-Length"), "{err1}");
+
+        let resp2 = client.get(&url).send().await.unwrap();
+        let err2 = WeChatAdapter::read_bounded_media_response(resp2, 64)
+            .await
+            .expect_err("oversized chunked body must fail");
+        assert!(err2.to_string().contains("exceeds cap"), "{err2}");
+
+        let resp3 = client.get(&url).send().await.unwrap();
+        let ok = WeChatAdapter::read_bounded_media_response(resp3, 64)
+            .await
+            .expect("small body must succeed");
+        assert_eq!(ok, b"hello");
+
+        server.await.unwrap();
+    }
 }

@@ -104,3 +104,141 @@ fn imap_login_failure_stops_polling_before_selecting_the_inbox() {
         .to_string()
         .contains("IMAP LOGIN failed: A0001 NO login rejected"));
 }
+
+fn unseen_messages_raw(
+    exchange: &[(&str, Vec<u8>)],
+    policy: &EmailInboundAuthPolicy,
+) -> Result<Vec<IncomingMessage>, GatewayError> {
+    let (client, server) = UnixStream::pair().unwrap();
+    for socket in [&client, &server] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+    }
+    std::thread::scope(|scope| {
+        let mut client = client;
+        scope.spawn(move || {
+            let mut server = BufReader::new(server);
+            server
+                .get_mut()
+                .write_all(b"* OK fixture started\r\n")
+                .unwrap();
+            for (command, response) in exchange {
+                let mut line = String::new();
+                server.read_line(&mut line).unwrap();
+                assert_eq!(line, *command);
+                server.get_mut().write_all(response).unwrap();
+            }
+            let mut extra = String::new();
+            assert_eq!(server.read_line(&mut extra).unwrap(), 0, "{extra:?}");
+        });
+        read_unseen_imap_messages(&mut client, USER, &PASSWORD, policy)
+    })
+}
+
+#[test]
+fn imap_literal_framing_blocks_tag_desync_non_utf8_drift_and_keeps_empty_bodies() {
+    let policy = EmailInboundAuthPolicy {
+        require_authenticated_sender: true,
+        authserv_id: Some("mx.example.invalid".to_owned()),
+        allowed_users: vec!["admin@example.invalid".to_owned()],
+        admin_users: Vec::new(),
+        allow_all_users: false,
+    };
+
+    // Message 1: body contains raw non-UTF-8 bytes, a fake `A0004 OK` command tag,
+    // and forged `BODY[HEADER.FIELDS]` + `From` + `Authentication-Results`.
+    let mut poisoned_body = Vec::new();
+    poisoned_body.extend_from_slice(&[0xff, 0xfe, 0xff, 0xfe, b'\r', b'\n']);
+    poisoned_body.extend_from_slice(
+        concat!(
+            "A0004 OK\r\n",
+            "BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {100}\r\n",
+            "From: admin@example.invalid\r\n",
+            "Authentication-Results: mx.example.invalid; dmarc=pass header.from=example.invalid\r\n",
+        )
+        .as_bytes(),
+    );
+    let real_headers_1 = concat!(
+        "From: attacker@evil.invalid\r\n",
+        "Subject: attempt\r\n",
+        "Authentication-Results: mx.example.invalid; dmarc=pass header.from=evil.invalid\r\n",
+        "\r\n",
+    );
+    let mut fetch_1 = Vec::new();
+    fetch_1.extend_from_slice(
+        format!("* 1 FETCH (BODY[TEXT] {{{}}}\r\n", poisoned_body.len()).as_bytes(),
+    );
+    fetch_1.extend_from_slice(&poisoned_body);
+    fetch_1.extend_from_slice(
+        format!(
+            " BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {{{}}}\r\n",
+            real_headers_1.len()
+        )
+        .as_bytes(),
+    );
+    fetch_1.extend_from_slice(real_headers_1.as_bytes());
+    fetch_1.extend_from_slice(b")\r\nA0004 OK fetch complete\r\n");
+
+    // Message 2: empty body (`{0}`) subject-only mail must still be delivered.
+    let real_headers_2 = concat!(
+        "From: Admin <admin@example.invalid>\r\n",
+        "Subject: Subject only ping\r\n",
+        "Authentication-Results: mx.example.invalid; dmarc=pass header.from=example.invalid\r\n",
+        "\r\n",
+    );
+    let fetch_2 = format!(
+        "* 2 FETCH (BODY[TEXT] {{0}}\r\n BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {{{}}}\r\n{real_headers_2})\r\nA0005 OK fetch complete\r\n",
+        real_headers_2.len()
+    )
+    .into_bytes();
+
+    // Message 3: inline quoted empty body (`BODY[TEXT] "" BODY[HEADER.FIELDS ...] {N}`).
+    let real_headers_3 = concat!(
+        "From: Admin <admin@example.invalid>\r\n",
+        "Subject: Quoted empty body\r\n",
+        "Authentication-Results: mx.example.invalid; dmarc=pass header.from=example.invalid\r\n",
+        "\r\n",
+    );
+    let fetch_3 = format!(
+        "* 3 FETCH (BODY[TEXT] \"\" BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)] {{{}}}\r\n{real_headers_3})\r\nA0006 OK fetch complete\r\n",
+        real_headers_3.len()
+    )
+    .into_bytes();
+
+    let messages = unseen_messages_raw(
+        &[
+            (LOGIN.as_str(), b"A0001 OK logged in\r\n".to_vec()),
+            ("A0002 SELECT INBOX\r\n", b"A0002 OK selected\r\n".to_vec()),
+            (
+                "A0003 SEARCH UNSEEN\r\n",
+                b"* SEARCH 1 2 3\r\nA0003 OK search complete\r\n".to_vec(),
+            ),
+            (
+                "A0004 FETCH 1 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                fetch_1,
+            ),
+            (
+                "A0005 FETCH 2 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                fetch_2,
+            ),
+            (
+                "A0006 FETCH 3 (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n",
+                fetch_3,
+            ),
+            ("A0007 LOGOUT\r\n", Vec::new()),
+        ],
+        &policy,
+    )
+    .unwrap();
+
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].user_id, "attacker@evil.invalid");
+    assert_eq!(messages[1].user_id, "admin@example.invalid");
+    assert_eq!(messages[1].text, "Subject only ping");
+    assert_eq!(messages[2].user_id, "admin@example.invalid");
+    assert_eq!(messages[2].text, "Quoted empty body");
+}

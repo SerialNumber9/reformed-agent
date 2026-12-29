@@ -405,7 +405,10 @@ fn verify_sender_authentication(
                 .split_once(';')
                 .map(|(server, _)| server.trim())
                 .unwrap_or(header.as_str());
-            domains_aligned(server, authserv_id)
+            // RFC 8601 authserv-id matching is exact (case-insensitive hostname).
+            server
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(authserv_id.trim_end_matches('.'))
         });
 
     let Some(trusted) = trusted else {
@@ -433,9 +436,12 @@ fn verify_sender_authentication(
     }
 
     if auth_pair_value(&pairs, "dkim") == Some("pass") {
+        // Only use DKIM's own signing identity (`header.d`, or the domain of
+        // `header.i` for providers such as Gmail). Never fall back to
+        // `header.from`, which carries the unauthenticated visible From domain.
         let dkim_domain = auth_pair_value(&pairs, "header.d")
+            .or_else(|| auth_pair_value(&pairs, "header.i"))
             .map(domain_of)
-            .or_else(|| auth_pair_value(&pairs, "header.from").map(domain_of))
             .unwrap_or_default();
         if domains_aligned(&dkim_domain, &from_domain) {
             return SenderAuthentication::pass("dkim=pass aligned");
@@ -444,6 +450,15 @@ fn verify_sender_authentication(
 
     let reason = trusted.chars().take(120).collect::<String>();
     SenderAuthentication::fail(format!("authentication failed ({reason})"))
+}
+
+const MAX_IMAP_LITERAL_BYTES: usize = 16 << 20;
+const MAX_IMAP_LINE_BYTES: usize = 1 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImapResponsePart {
+    Line(Vec<u8>),
+    Literal(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,109 +484,102 @@ fn imap_literal_byte_len(line: &str) -> Option<usize> {
     digits.parse::<usize>().ok()
 }
 
-fn incoming_message_from_imap_fetch(
+/// Determine which IMAP `BODY[...]` section a FETCH framing line introduces
+/// last on that line (so `BODY[TEXT] "" BODY[HEADER.FIELDS (...)] {M}` maps to
+/// `Headers`, not `Body`).
+fn fetch_line_section_kind(line: &str) -> Option<ImapFetchSection> {
+    let body_pos = line.rfind("BODY[TEXT]");
+    let header_pos = line.rfind("BODY[HEADER.FIELDS");
+    let lit_len = imap_literal_byte_len(line);
+    match (body_pos, header_pos) {
+        (Some(b), Some(h)) if h > b => match lit_len {
+            Some(0) => Some(ImapFetchSection::Preamble),
+            other => Some(ImapFetchSection::Headers(other)),
+        },
+        (Some(_), _) => match lit_len {
+            Some(0) => Some(ImapFetchSection::Preamble),
+            other => Some(ImapFetchSection::Body(other)),
+        },
+        (None, Some(_)) => match lit_len {
+            Some(0) => Some(ImapFetchSection::Preamble),
+            other => Some(ImapFetchSection::Headers(other)),
+        },
+        (None, None) => None,
+    }
+}
+
+/// Build an `IncomingMessage` from raw, literal-framed IMAP response parts
+/// produced by `read_imap_response`. Header parsing runs ONLY on literals
+/// explicitly introduced by `BODY[HEADER.FIELDS ...]` framing lines, so raw
+/// non-UTF-8 bytes, forged `From:`/`Authentication-Results:` lines, or
+/// command-tag lookalikes inside `BODY[TEXT]` can never affect framing or auth.
+fn incoming_message_from_imap_parts(
     mid: &str,
-    fetch_resp: &[String],
+    parts: &[ImapResponsePart],
     auth_policy: &EmailInboundAuthPolicy,
-    done_tag: &str,
 ) -> Option<IncomingMessage> {
     let mut from_addr = String::new();
     let mut multiple_conflicting_from = false;
     let mut subject = String::new();
     let mut auth_headers: Vec<String> = Vec::new();
     let mut body = String::new();
-    let mut section = ImapFetchSection::ImplicitHeaders;
-    let mut current_header: Option<&'static str> = None;
+    let mut pending_literal: Option<ImapFetchSection> = None;
 
-    for line in fetch_resp {
-        match section {
-            ImapFetchSection::Body(Some(remaining)) => {
-                body.push_str(line);
-                let next = remaining.saturating_sub(line.len());
-                section = if next == 0 {
-                    ImapFetchSection::Preamble
-                } else {
-                    ImapFetchSection::Body(Some(next))
-                };
-                continue;
+    for part in parts {
+        match part {
+            ImapResponsePart::Line(raw_line) => {
+                let line = String::from_utf8_lossy(raw_line);
+                pending_literal = fetch_line_section_kind(&line);
             }
-            ImapFetchSection::Body(None) => {
-                if line.starts_with(done_tag) || line.trim() == ")" {
-                    section = ImapFetchSection::Preamble;
-                    continue;
+            ImapResponsePart::Literal(raw_lit) => match pending_literal.take() {
+                Some(ImapFetchSection::Headers(_)) => {
+                    let text = String::from_utf8_lossy(raw_lit);
+                    let mut current_header: Option<&'static str> = None;
+                    for line in text.split_inclusive('\n') {
+                        parse_imap_header_line(
+                            line,
+                            &mut from_addr,
+                            &mut multiple_conflicting_from,
+                            &mut subject,
+                            &mut auth_headers,
+                            &mut current_header,
+                        );
+                    }
                 }
-                if line.contains("BODY[HEADER.FIELDS") {
-                    section = ImapFetchSection::Headers(imap_literal_byte_len(line));
-                    current_header = None;
-                    continue;
+                Some(ImapFetchSection::Body(_)) => {
+                    body.push_str(&String::from_utf8_lossy(raw_lit));
                 }
-                body.push_str(line);
-                continue;
-            }
-            ImapFetchSection::Headers(Some(remaining)) => {
-                let next = remaining.saturating_sub(line.len());
-                parse_imap_header_line(
-                    line,
-                    &mut from_addr,
-                    &mut multiple_conflicting_from,
-                    &mut subject,
-                    &mut auth_headers,
-                    &mut current_header,
-                );
-                if next == 0 {
-                    section = ImapFetchSection::Preamble;
-                    current_header = None;
-                } else {
-                    section = ImapFetchSection::Headers(Some(next));
-                }
-                continue;
-            }
-            ImapFetchSection::ImplicitHeaders | ImapFetchSection::Headers(None) => {
-                if line.contains("BODY[TEXT]") {
-                    section = ImapFetchSection::Body(imap_literal_byte_len(line));
-                    current_header = None;
-                    continue;
-                }
-                if line.contains("BODY[HEADER.FIELDS") {
-                    section = ImapFetchSection::Headers(imap_literal_byte_len(line));
-                    current_header = None;
-                    continue;
-                }
-                if line.starts_with(done_tag) {
-                    section = ImapFetchSection::Preamble;
-                    current_header = None;
-                    continue;
-                }
-                parse_imap_header_line(
-                    line,
-                    &mut from_addr,
-                    &mut multiple_conflicting_from,
-                    &mut subject,
-                    &mut auth_headers,
-                    &mut current_header,
-                );
-            }
-            ImapFetchSection::Preamble => {
-                if line.contains("BODY[TEXT]") {
-                    section = ImapFetchSection::Body(imap_literal_byte_len(line));
-                    current_header = None;
-                } else if line.contains("BODY[HEADER.FIELDS") {
-                    section = ImapFetchSection::Headers(imap_literal_byte_len(line));
-                    current_header = None;
-                }
-            }
+                _ => {}
+            },
         }
     }
 
+    finalize_imap_message(
+        mid,
+        from_addr,
+        multiple_conflicting_from,
+        subject,
+        &auth_headers,
+        body,
+        auth_policy,
+    )
+}
+
+fn finalize_imap_message(
+    mid: &str,
+    from_addr: String,
+    multiple_conflicting_from: bool,
+    subject: String,
+    auth_headers: &[String],
+    body: String,
+    auth_policy: &EmailInboundAuthPolicy,
+) -> Option<IncomingMessage> {
     if from_addr.is_empty() || multiple_conflicting_from {
         return None;
     }
 
-    let sender_auth = verify_sender_authentication(
-        &auth_headers,
-        &from_addr,
-        auth_policy.authserv_id.as_deref(),
-    );
+    let sender_auth =
+        verify_sender_authentication(auth_headers, &from_addr, auth_policy.authserv_id.as_deref());
     if auth_policy.should_drop_unauthenticated(&sender_auth) {
         warn!(
             sender = from_addr,
@@ -594,6 +602,114 @@ fn incoming_message_from_imap_fetch(
         thread_id: None,
         is_dm: true,
     })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn incoming_message_from_imap_fetch(
+    mid: &str,
+    fetch_resp: &[String],
+    auth_policy: &EmailInboundAuthPolicy,
+    done_tag: &str,
+) -> Option<IncomingMessage> {
+    let mut from_addr = String::new();
+    let mut multiple_conflicting_from = false;
+    let mut subject = String::new();
+    let mut auth_headers: Vec<String> = Vec::new();
+    let mut body = String::new();
+    let mut section = ImapFetchSection::ImplicitHeaders;
+    let mut current_header: Option<&'static str> = None;
+
+    for line in fetch_resp {
+        match section {
+            ImapFetchSection::Body(Some(0)) => {
+                section = fetch_line_section_kind(line).unwrap_or(ImapFetchSection::Preamble);
+                current_header = None;
+                continue;
+            }
+            ImapFetchSection::Body(Some(remaining)) => {
+                body.push_str(line);
+                let next = remaining.saturating_sub(line.len());
+                section = if next == 0 {
+                    ImapFetchSection::Preamble
+                } else {
+                    ImapFetchSection::Body(Some(next))
+                };
+                continue;
+            }
+            ImapFetchSection::Body(None) => {
+                if line.starts_with(done_tag) || line.trim() == ")" {
+                    section = ImapFetchSection::Preamble;
+                    continue;
+                }
+                if let Some(next_sec) = fetch_line_section_kind(line) {
+                    section = next_sec;
+                    current_header = None;
+                    continue;
+                }
+                body.push_str(line);
+                continue;
+            }
+            ImapFetchSection::Headers(Some(0)) => {
+                section = fetch_line_section_kind(line).unwrap_or(ImapFetchSection::Preamble);
+                current_header = None;
+                continue;
+            }
+            ImapFetchSection::Headers(Some(remaining)) => {
+                let next = remaining.saturating_sub(line.len());
+                parse_imap_header_line(
+                    line,
+                    &mut from_addr,
+                    &mut multiple_conflicting_from,
+                    &mut subject,
+                    &mut auth_headers,
+                    &mut current_header,
+                );
+                if next == 0 {
+                    section = ImapFetchSection::Preamble;
+                    current_header = None;
+                } else {
+                    section = ImapFetchSection::Headers(Some(next));
+                }
+                continue;
+            }
+            ImapFetchSection::ImplicitHeaders | ImapFetchSection::Headers(None) => {
+                if let Some(next_sec) = fetch_line_section_kind(line) {
+                    section = next_sec;
+                    current_header = None;
+                    continue;
+                }
+                if line.starts_with(done_tag) {
+                    section = ImapFetchSection::Preamble;
+                    current_header = None;
+                    continue;
+                }
+                parse_imap_header_line(
+                    line,
+                    &mut from_addr,
+                    &mut multiple_conflicting_from,
+                    &mut subject,
+                    &mut auth_headers,
+                    &mut current_header,
+                );
+            }
+            ImapFetchSection::Preamble => {
+                if let Some(next_sec) = fetch_line_section_kind(line) {
+                    section = next_sec;
+                    current_header = None;
+                }
+            }
+        }
+    }
+
+    finalize_imap_message(
+        mid,
+        from_addr,
+        multiple_conflicting_from,
+        subject,
+        &auth_headers,
+        body,
+        auth_policy,
+    )
 }
 
 fn parse_imap_header_line(
@@ -829,23 +945,49 @@ fn read_unseen_imap_messages(
         format!("A{:04}", tag)
     };
 
-    fn read_response(
+    /// Literal-aware raw-byte IMAP response reader.
+    ///
+    /// When a protocol line ends with an IMAP literal length `{N}\r\n`, reads
+    /// exactly `N` raw bytes as an `ImapResponsePart::Literal` without checking
+    /// for the command tag inside literal data, preventing body-tag desync and
+    /// UTF-8 lossy byte-length drift.
+    fn read_imap_response(
         stream: &mut impl std::io::Read,
         tag: &str,
-    ) -> Result<Vec<String>, GatewayError> {
-        let mut lines = Vec::new();
+    ) -> Result<Vec<ImapResponsePart>, GatewayError> {
+        let mut parts = Vec::new();
         let mut buf = Vec::new();
         let mut byte = [0u8; 1];
+        let tag_bytes = tag.as_bytes();
         loop {
             match stream.read(&mut byte) {
                 Ok(0) => break,
                 Ok(_) => {
+                    if buf.len() >= MAX_IMAP_LINE_BYTES {
+                        return Err(GatewayError::Platform(
+                            "IMAP response line exceeds maximum allowed length".into(),
+                        ));
+                    }
                     buf.push(byte[0]);
                     if byte[0] == b'\n' {
-                        let line = String::from_utf8_lossy(&buf).to_string();
-                        let done = line.starts_with(tag);
-                        lines.push(line);
-                        buf.clear();
+                        let line = std::mem::take(&mut buf);
+                        let literal_len = imap_literal_byte_len(&String::from_utf8_lossy(&line));
+                        let done = literal_len.is_none() && line.starts_with(tag_bytes);
+                        parts.push(ImapResponsePart::Line(line));
+                        if let Some(len) = literal_len {
+                            if len > MAX_IMAP_LITERAL_BYTES {
+                                return Err(GatewayError::Platform(format!(
+                                    "IMAP literal size {len} exceeds cap {MAX_IMAP_LITERAL_BYTES}"
+                                )));
+                            }
+                            let mut lit = vec![0u8; len];
+                            if len > 0 {
+                                stream.read_exact(&mut lit).map_err(|e| {
+                                    GatewayError::Platform(format!("IMAP literal read: {e}"))
+                                })?;
+                            }
+                            parts.push(ImapResponsePart::Literal(lit));
+                        }
                         if done {
                             break;
                         }
@@ -854,7 +996,7 @@ fn read_unseen_imap_messages(
                 Err(_) => break,
             }
         }
-        Ok(lines)
+        Ok(parts)
     }
 
     // Read greeting
@@ -869,8 +1011,15 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let login_resp = read_response(stream, &t)?;
-    let last = login_resp.last().map(|s| s.as_str()).unwrap_or("");
+    let login_resp = read_imap_response(stream, &t)?;
+    let last = login_resp
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            ImapResponsePart::Line(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            ImapResponsePart::Literal(_) => None,
+        })
+        .unwrap_or_default();
     if !last.contains("OK") {
         return Err(GatewayError::Platform(format!("IMAP LOGIN failed: {last}")));
     }
@@ -881,7 +1030,7 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let _ = read_response(stream, &t)?;
+    let _ = read_imap_response(stream, &t)?;
 
     // SEARCH UNSEEN
     let t = next_tag();
@@ -889,17 +1038,20 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let search_resp = read_response(stream, &t)?;
+    let search_resp = read_imap_response(stream, &t)?;
 
     let mut msg_ids: Vec<String> = Vec::new();
-    for line in &search_resp {
-        if line.starts_with("* SEARCH") {
-            let ids: Vec<String> = line
-                .trim_start_matches("* SEARCH")
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
-            msg_ids.extend(ids);
+    for part in &search_resp {
+        if let ImapResponsePart::Line(bytes) = part {
+            let line = String::from_utf8_lossy(bytes);
+            if line.starts_with("* SEARCH") {
+                let ids: Vec<String> = line
+                    .trim_start_matches("* SEARCH")
+                    .split_whitespace()
+                    .map(|s| s.to_string())
+                    .collect();
+                msg_ids.extend(ids);
+            }
         }
     }
 
@@ -912,9 +1064,9 @@ fn read_unseen_imap_messages(
         stream
             .write_all(cmd.as_bytes())
             .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-        let fetch_resp = read_response(stream, &t)?;
+        let fetch_resp = read_imap_response(stream, &t)?;
 
-        if let Some(message) = incoming_message_from_imap_fetch(mid, &fetch_resp, auth_policy, &t) {
+        if let Some(message) = incoming_message_from_imap_parts(mid, &fetch_resp, auth_policy) {
             messages.push(message);
         }
     }
@@ -1333,14 +1485,42 @@ mod tests {
             "admin@example.com",
             None,
         );
+        let aligned_header_i = verify_sender_authentication(
+            &[String::from(
+                "mx.google.com; dkim=pass header.i=@mail.example.com header.s=s1",
+            )],
+            "admin@example.com",
+            None,
+        );
         let unaligned = verify_sender_authentication(
             &[String::from("mx.example.net; dkim=pass header.d=evil.test")],
             "admin@example.com",
             None,
         );
+        // Gmail-style header: attacker signs with evil.example while forging From: victim.example.
+        // DKIM must NOT fall back to DMARC's `header.from`.
+        let gmail_spoof = verify_sender_authentication(
+            &[String::from(
+                "mx.google.com; dkim=pass header.i=@evil.example header.s=s1; spf=pass smtp.mailfrom=bounce@evil.example; dmarc=fail (p=NONE) header.from=victim.example",
+            )],
+            "admin@victim.example",
+            Some("mx.google.com"),
+        );
+        // Parent/TLD authserv-id (`com`) must not match configured `mx.google.com`.
+        let authserv_tld_spoof = verify_sender_authentication(
+            &[String::from("com; dmarc=pass header.from=victim.example")],
+            "admin@victim.example",
+            Some("mx.google.com"),
+        );
 
         assert_eq!(aligned, SenderAuthentication::pass("dkim=pass aligned"));
+        assert_eq!(
+            aligned_header_i,
+            SenderAuthentication::pass("dkim=pass aligned")
+        );
         assert!(!unaligned.authenticated);
+        assert!(!gmail_spoof.authenticated);
+        assert!(!authserv_tld_spoof.authenticated);
     }
 
     #[test]

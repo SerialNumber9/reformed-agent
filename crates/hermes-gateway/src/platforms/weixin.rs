@@ -500,7 +500,13 @@ impl WeChatAdapter {
                 "weixin CDN HTTP {status}"
             )));
         }
-        let max_bytes = crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES;
+        Self::read_bounded_media_response(resp, crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES).await
+    }
+
+    async fn read_bounded_media_response(
+        mut resp: reqwest::Response,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, GatewayError> {
         if let Some(content_length) = resp.content_length() {
             if content_length > max_bytes {
                 return Err(GatewayError::ConnectionFailed(format!(
@@ -508,7 +514,6 @@ impl WeChatAdapter {
                 )));
             }
         }
-        let mut resp = resp;
         let mut bytes = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
             GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
