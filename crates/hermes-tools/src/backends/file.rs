@@ -484,13 +484,11 @@ impl SearchBackend for LocalSearchBackend {
             ..ContentMatches::default()
         };
 
-        let guard = CredentialGuard::new();
-        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        let (path, real) = Self::search_root(path, &guard, &safety)?;
+        let (guard, safety, real) = Self::guarded_root(path).await?;
 
         Self::search_dir_content(
             &re,
-            &path,
+            std::path::Path::new(path),
             &real,
             file_glob,
             context,
@@ -501,7 +499,6 @@ impl SearchBackend for LocalSearchBackend {
         )
         .await;
 
-        let (links, large_files) = (found.skipped_links, found.skipped_large_files);
         let result = match output_mode {
             "files_only" => {
                 let total = found.files.len();
@@ -531,7 +528,7 @@ impl SearchBackend for LocalSearchBackend {
                 })
             }
         };
-        Ok(with_skipped(result, links, large_files))
+        Ok(with_skipped(result, &found.skipped))
     }
 
     async fn search_files(
@@ -542,13 +539,12 @@ impl SearchBackend for LocalSearchBackend {
         offset: Option<usize>,
     ) -> Result<String, ToolError> {
         let mut found = NameMatches::default();
-        let guard = CredentialGuard::new();
-        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-        let (base, real) = Self::search_root(path, &guard, &safety)?;
+        let (guard, safety, real) = Self::guarded_root(path).await?;
 
         if let Ok(glob) = Self::compile_glob(pattern) {
+            let base = std::path::Path::new(path);
             Self::search_dir_names_depth_guarded(
-                &glob, &base, &real, &guard, &safety, &mut found, 0,
+                &glob, base, &real, &guard, &safety, &mut found, 0,
             )
             .await;
         }
@@ -564,7 +560,7 @@ impl SearchBackend for LocalSearchBackend {
             "pattern": pattern,
             "truncated": total > offset.saturating_add(max),
         });
-        Ok(with_skipped(result, found.skipped_links, 0))
+        Ok(with_skipped(result, &found.skipped))
     }
 }
 
@@ -578,23 +574,31 @@ struct ContentMatches {
     files: Vec<String>,
     count_all: bool,
     counts: BTreeMap<String, usize>,
-    skipped_links: usize,
-    skipped_large_files: usize,
+    skipped: Skipped,
 }
 
 /// What a name search collects as it walks the tree.
 #[derive(Default)]
 struct NameMatches {
     files: Vec<Value>,
-    skipped_links: usize,
+    skipped: Skipped,
 }
 
-/// `result` with the entries a search did not read, so that no match is not taken for a full
-/// search.
-fn with_skipped(mut result: Value, links: usize, large_files: usize) -> String {
+/// The entries a search did not look into.
+#[derive(Default)]
+struct Skipped {
+    links: usize,
+    large_files: usize,
+    protected: usize,
+}
+
+/// `result` with the entries a search did not look into, so that no match is not taken for a
+/// full search.
+fn with_skipped(mut result: Value, skipped: &Skipped) -> String {
     for (key, count) in [
-        ("skipped_links", links),
-        ("skipped_large_files", large_files),
+        ("skipped_links", skipped.links),
+        ("skipped_large_files", skipped.large_files),
+        ("skipped_protected", skipped.protected),
     ] {
         if count > 0 {
             result[key] = json!(count);
@@ -667,19 +671,44 @@ struct ContentSearchCtx<'a> {
     safety: &'a hermes_config::file_safety::ReadSafetyGuard,
 }
 
+type GuardedRoot = (
+    CredentialGuard,
+    hermes_config::file_safety::ReadSafetyGuard,
+    std::path::PathBuf,
+);
+
 impl LocalSearchBackend {
-    /// The checked root as spelled, for results, and as the file system resolves it. The
-    /// credential rules compare resolved paths, so entries are judged below the second.
-    fn search_root(
+    /// The read rules and the checked root as the file system resolves it. The credential rules
+    /// compare resolved paths, so entries are read below that root and reported below `path`.
+    /// Building the rules looks up many paths, so it stays off the async worker.
+    async fn guarded_root(path: &str) -> Result<GuardedRoot, ToolError> {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let guard = CredentialGuard::new();
+            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+            let root = check_search_root(std::path::Path::new(&path), &guard, &safety)?;
+            let real = std::fs::canonicalize(root)
+                .map_err(|_| ToolError::ExecutionFailed(format!("Path '{path}' does not exist")))?;
+            let real = Self::allowed_root(&path, real, &safety)?;
+            Ok((guard, safety, real))
+        })
+        .await
+        .expect("search root blocking task")
+    }
+
+    /// `real`, the resolved form of `path`. Only that form shows that a mapped drive is a
+    /// network share, which the rules refuse.
+    fn allowed_root(
         path: &str,
-        guard: &CredentialGuard,
+        real: std::path::PathBuf,
         safety: &hermes_config::file_safety::ReadSafetyGuard,
-    ) -> Result<(std::path::PathBuf, std::path::PathBuf), ToolError> {
-        let root = check_search_root(std::path::Path::new(path), guard, safety)?;
-        let real = std::fs::canonicalize(&root).map_err(|_| {
-            ToolError::ExecutionFailed(format!("Path '{}' does not exist", root.display()))
-        })?;
-        Ok((root, real))
+    ) -> Result<std::path::PathBuf, ToolError> {
+        if safety.is_resolved_entry_blocked(&real, true) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Access denied: '{path}' leads to a protected or network folder"
+            )));
+        }
+        Ok(real)
     }
 
     fn search_entry_allowed(
@@ -756,7 +785,7 @@ impl LocalSearchBackend {
             return;
         }
 
-        let entries = match tokio::fs::read_dir(dir).await {
+        let entries = match tokio::fs::read_dir(real).await {
             Ok(e) => e,
             Err(_) => return,
         };
@@ -767,8 +796,8 @@ impl LocalSearchBackend {
                 break;
             }
 
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let real = entry.path();
+            let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
             if name.starts_with('.')
                 || name == "node_modules"
@@ -779,14 +808,15 @@ impl LocalSearchBackend {
             }
 
             let Some(is_dir) = unlinked_is_dir(&entry).await else {
-                found.skipped_links += 1;
+                found.skipped.links += 1;
                 continue;
             };
-            let real = real.join(entry.file_name());
             if !Self::search_entry_allowed(&real, is_dir, ctx.guard, ctx.safety) {
+                found.skipped.protected += 1;
                 continue;
             }
 
+            let path = dir.join(entry.file_name());
             if is_dir {
                 Box::pin(Self::search_dir_content_depth_guarded(
                     ctx,
@@ -804,14 +834,13 @@ impl LocalSearchBackend {
                 }
                 let size = entry.metadata().await.map_or(0, |meta| meta.len());
                 if size > MAX_SEARCH_FILE_BYTES as u64 {
-                    found.skipped_large_files += 1;
+                    found.skipped.large_files += 1;
                     continue;
                 }
 
                 // The reader refuses anything but a regular file. Read off the async worker.
-                let read_path = path.clone();
                 if let Ok(Ok(Some(content))) = tokio::task::spawn_blocking(move || {
-                    read_regular_string_nofollow_bounded(&read_path, MAX_SEARCH_FILE_BYTES)
+                    read_regular_string_nofollow_bounded(&real, MAX_SEARCH_FILE_BYTES)
                 })
                 .await
                 {
@@ -852,35 +881,42 @@ impl LocalSearchBackend {
             return;
         }
 
-        let entries = match tokio::fs::read_dir(dir).await {
+        let entries = match tokio::fs::read_dir(real).await {
             Ok(e) => e,
             Err(_) => return,
         };
 
         let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let real = entry.path();
+            let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
             if name.starts_with('.') || name == "node_modules" || name == "target" {
                 continue;
             }
 
-            let Some(is_dir) = unlinked_is_dir(&entry).await else {
-                found.skipped_links += 1;
-                continue;
-            };
-            let real = real.join(entry.file_name());
+            // A link is listed by name, but not followed.
+            let unlinked = unlinked_is_dir(&entry).await;
+            let is_dir = unlinked.unwrap_or(false);
+            if unlinked.is_none() {
+                found.skipped.links += 1;
+            }
             if !Self::search_entry_allowed(&real, is_dir, guard, safety) {
+                found.skipped.protected += 1;
                 continue;
             }
 
+            let path = dir.join(entry.file_name());
             if pattern.is_match(name) {
-                found.files.push(json!({
+                let mut file = json!({
                     "path": path.display().to_string(),
                     "name": name,
                     "is_dir": is_dir,
-                }));
+                });
+                if unlinked.is_none() {
+                    file["is_link"] = json!(true);
+                }
+                found.files.push(file);
             }
 
             if is_dir {
@@ -905,6 +941,20 @@ impl LocalSearchBackend {
             .replace('*', ".*")
             .replace('?', ".");
         Regex::new(&format!("^{}$", re_pattern))
+    }
+}
+
+/// Links the folder `link` to `target`, by a junction on Windows, which needs no privilege.
+#[cfg(test)]
+pub(crate) fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut mklink = std::process::Command::new("cmd");
+        mklink.args(["/C", "mklink", "/J"]).arg(link).arg(target);
+        let made = mklink.output().unwrap();
+        assert!(made.status.success(), "{made:?}");
     }
 }
 
@@ -1731,14 +1781,31 @@ mod tests {
                 .search_files("*.txt", work.to_str().unwrap(), Some(10), Some(0))
                 .await
                 .unwrap();
-            assert!(names.contains("safe.txt"), "{names}");
-            assert!(!names.contains("linked_key.txt"), "{names}");
+            let parsed: Value = serde_json::from_str(&names).unwrap();
+            let mut files = parsed["files"].as_array().unwrap().clone();
+            files.sort_by_key(|file| file["name"].to_string());
+            assert_eq!(
+                files,
+                [
+                    json!({
+                        "path": work.join("linked_key.txt"),
+                        "name": "linked_key.txt",
+                        "is_dir": false,
+                        "is_link": true,
+                    }),
+                    json!({
+                        "path": work.join("safe.txt"),
+                        "name": "safe.txt",
+                        "is_dir": false,
+                    }),
+                ]
+            );
         }
     }
 
     /// Searches `root` for `needle` by content and for `*` by name, and returns the final
-    /// names found by each.
-    async fn search_both(root: &std::path::Path) -> Result<[Vec<String>; 2], ToolError> {
+    /// names found by each and how many protected entries it left out.
+    async fn search_both(root: &std::path::Path) -> Result<[(Vec<String>, Value); 2], ToolError> {
         let (backend, root) = (LocalSearchBackend::new(), root.to_str().unwrap());
         let content = backend
             .search_content("needle", root, None, None, None, Some("files_only"), None)
@@ -1757,7 +1824,7 @@ mod tests {
                 })
                 .collect();
             names.sort();
-            names
+            (names, parsed["skipped_protected"].clone())
         }))
     }
 
@@ -1792,9 +1859,11 @@ mod tests {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             for root in roots {
                 let [content, names] = runtime.block_on(search_both(&root)).unwrap();
-                assert_eq!(content, ["config.rs", "list.md", "notes.txt"], "{root:?}");
+                // `auth` and `my_secret.txt` are left out.
+                assert_eq!((&content.1, &names.1), (&json!(2), &json!(2)), "{root:?}");
+                assert_eq!(content.0, ["config.rs", "list.md", "notes.txt"], "{root:?}");
                 assert_eq!(
-                    names,
+                    names.0,
                     [
                         "config.rs",
                         "credential_guard",
@@ -1809,13 +1878,13 @@ mod tests {
             let [content, _] = runtime
                 .block_on(search_both(&home.join("credential_guard")))
                 .unwrap();
-            assert_eq!(content, ["config.rs"]);
+            assert_eq!(content, (vec!["config.rs".to_owned()], Value::Null));
             #[cfg(unix)]
             assert_eq!(
                 runtime
                     .block_on(search_both(&home.join(".config")))
                     .unwrap(),
-                [Vec::<String>::new(), Vec::new()]
+                [(vec![], json!(1)), (vec![], json!(1))]
             );
             for (root, reason) in [
                 ("auth", "Access denied"),
@@ -1842,6 +1911,42 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_root_that_resolves_to_a_network_share_is_refused() {
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().to_path_buf();
+        let kept = LocalSearchBackend::allowed_root("work", local.clone(), &safety);
+        assert_eq!(kept.unwrap(), local);
+        let share = std::path::PathBuf::from(r"\\?\UNC\server\share\");
+        let refused = LocalSearchBackend::allowed_root("Z:\\", share, &safety);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("Access denied: 'Z:\\'"), "{refused}");
+    }
+
+    #[test]
+    fn results_keep_a_relative_root_as_the_caller_wrote_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/a.rs"), "needle").unwrap();
+        crate::test_env::with_env(&[("TERMINAL_CWD", Some(tmp.path()))], || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let backend = LocalSearchBackend::new();
+            for (root, file) in [
+                (".", std::path::Path::new(".").join("src").join("a.rs")),
+                ("src", std::path::Path::new("src").join("a.rs")),
+            ] {
+                let content = backend.search_content("needle", root, None, None, None, None, None);
+                let content: Value =
+                    serde_json::from_str(&runtime.block_on(content).unwrap()).unwrap();
+                assert_eq!(content["matches"][0]["file"], json!(file), "{content}");
+                let names = backend.search_files("a.rs", root, None, None);
+                let names: Value = serde_json::from_str(&runtime.block_on(names).unwrap()).unwrap();
+                assert_eq!(names["files"][0]["path"], json!(file), "{names}");
+            }
+        });
+    }
+
     #[tokio::test]
     async fn searches_report_the_links_and_large_files_they_skip() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1854,11 +1959,9 @@ mod tests {
             let file = std::fs::File::options().write(true).open(&path).unwrap();
             file.set_len(size as u64).unwrap();
         }
-        #[cfg(unix)]
         for link in ["shared", "node_modules"] {
-            std::os::unix::fs::symlink(tmp.path(), tmp.path().join(link)).unwrap();
+            link_dir(tmp.path(), &tmp.path().join(link));
         }
-        let links = if cfg!(unix) { json!(1) } else { Value::Null };
         let (backend, root) = (LocalSearchBackend::new(), tmp.path().to_str().unwrap());
 
         for (glob, large_files) in [(None, json!(1)), (Some("at*"), Value::Null)] {
@@ -1869,15 +1972,31 @@ mod tests {
                     .unwrap();
                 let parsed: Value = serde_json::from_str(&raw).unwrap();
                 assert_eq!(parsed["total"], 1, "{raw}");
-                assert_eq!(parsed["skipped_links"], links, "{raw}");
+                assert_eq!(parsed["skipped_links"], 1, "{raw}");
                 assert_eq!(parsed["skipped_large_files"], large_files, "{raw}");
+                assert_eq!(parsed["skipped_protected"], Value::Null, "{raw}");
             }
         }
 
-        let raw = backend.search_files("*", root, None, None).await.unwrap();
-        let parsed: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed["total"], 2, "{raw}");
-        assert_eq!(parsed["skipped_links"], links, "{raw}");
-        assert_eq!(parsed["skipped_large_files"], Value::Null, "{raw}");
+        for (glob, found) in [
+            ("*", vec!["at.txt", "over.txt", "shared"]),
+            ("at*", vec!["at.txt"]),
+        ] {
+            let raw = backend.search_files(glob, root, None, None).await;
+            let raw = raw.unwrap();
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            let files = parsed["files"].as_array().unwrap();
+            let mut names: Vec<_> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+            names.sort_unstable();
+            assert_eq!(names, found, "{raw}");
+            for file in files {
+                let link = file["name"] == "shared";
+                assert_eq!(file["is_link"].as_bool(), link.then_some(true), "{raw}");
+                assert_eq!(file["is_dir"], false, "{raw}");
+            }
+            assert_eq!(parsed["skipped_links"], 1, "{raw}");
+            assert_eq!(parsed["skipped_large_files"], Value::Null, "{raw}");
+            assert_eq!(parsed["skipped_protected"], Value::Null, "{raw}");
+        }
     }
 }

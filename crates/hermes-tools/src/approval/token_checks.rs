@@ -167,10 +167,16 @@ pub(super) fn dangerous_tokens_finding(args: &[Arg], broad_chmod: bool) -> Optio
 }
 
 fn lets_others_write(mode: &str, broad: bool) -> bool {
+    // In `a+rx,u+w` and `a+x-w`, others get no `w`.
+    let mut granted = mode
+        .split(',')
+        .filter_map(|clause| clause.split('-').next());
     mode == "777"
         || (broad
             && (mode == "666"
-                || ((mode.starts_with("o+") || mode.starts_with("a+")) && mode.contains('w'))))
+                || granted.any(|clause| {
+                    (clause.starts_with("o+") || clause.starts_with("a+")) && clause.contains('w')
+                })))
 }
 
 fn git_finding(args: &[Arg]) -> Option<&'static str> {

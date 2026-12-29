@@ -317,6 +317,12 @@ fn a_managed_folder_named_only_in_the_home_env_file_is_reported_once() {
             1,
         ),
         ("HERMES_MANAGED_DIR=\"\"\n", None, 0),
+        // Another variable where names keep their case.
+        (
+            "hermes_managed_dir=/srv/policy\n",
+            None,
+            usize::from(cfg!(windows)),
+        ),
         ("PROJECT_FIXTURE_HOME=/srv/policy\n", None, 0),
     ] {
         let home = tempfile::tempdir().unwrap();

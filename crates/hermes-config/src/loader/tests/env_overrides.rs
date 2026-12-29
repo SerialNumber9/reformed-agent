@@ -131,21 +131,38 @@ fn save_env_key_value_refuses_a_link_whose_target_folder_is_missing() {
     assert!(!missing.exists(), "the link's target folder was created");
 }
 
-#[cfg(unix)]
+/// A new file is owner-only, and so is one that others could read. While such a file has a second
+/// name, which would keep the old access, it is refused.
 #[test]
-fn save_env_key_value_writes_owner_only_permissions() {
+fn save_env_key_value_writes_owner_only_files() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let env = dir.path().join(".env");
-    save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").expect("save env key");
-
-    let mode = std::fs::metadata(&env)
-        .expect("metadata")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600, ".env must be owner-only (0600), got {mode:o}");
+    let other = dir.path().join("other.env");
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&env, "KEEP=yes\n").unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&env, PermissionsExt::from_mode(0o644)).unwrap();
+            std::fs::hard_link(&env, &other).unwrap();
+            save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").unwrap_err();
+            assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEEP=yes\n");
+            std::fs::remove_file(&other).unwrap();
+        }
+        save_env_key_value(&env, "OPENAI_API_KEY", "sk-test-secret").expect("save env key");
+        let kept = if existing { "KEEP=yes\n" } else { "" };
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            format!("{kept}OPENAI_API_KEY=sk-test-secret\n")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(&env).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]

@@ -264,6 +264,12 @@ fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
         "localhost:8090?x=1",
         "localhost:8090#frag",
         "localhost:8090/path",
+        // Without a port, only the characters themselves give these away.
+        "localhost?x=1",
+        "localhost#frag",
+        "localhost\\path",
+        "localhost/path",
+        "localhost/",
         "http://localhost:8090",
     ] {
         let head = format!("GET / HTTP/1.1\r\nHost: {bad_host}");
@@ -277,6 +283,11 @@ fn duplicate_headers_userinfo_paths_and_malformed_ports_are_refused() {
         "http://localhost:3000#frag",
         "http://localhost:3000\\path",
         "http://local\thost:3000",
+        "http://localhost?x=1",
+        "http://localhost#frag",
+        "http://localhost\\path",
+        "http://localhost/",
+        "http://localhost/path",
         "http://localhost:",
         "http://localhost:0",
     ] {

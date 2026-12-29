@@ -143,12 +143,16 @@ fn skill_names_stay_below_the_roots() {
     let missing = read("absent").unwrap_err();
     assert!(matches!(missing, ToolError::NotFound(_)), "{missing}");
 
+    // The first production root is the `skills` folder of the work folder.
+    let own = std::env::current_dir().unwrap().join("skills");
+    assert_eq!(skill_roots()[0], own);
+
+    crate::backends::file::link_dir(&outside, &root.join("linked"));
+    assert_eq!(read("linked").unwrap(), "outside");
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        symlink(&outside, root.join("linked")).unwrap();
-        assert_eq!(read("linked").unwrap(), "outside");
-
         fs::create_dir(tmp.path().join(".ssh")).unwrap();
         fs::write(tmp.path().join(".ssh/id_rsa"), "PRIVATE").unwrap();
         fs::create_dir(root.join("leak")).unwrap();
@@ -224,20 +228,141 @@ async fn folders_are_judged_by_folder_rules_and_their_files_by_name() {
                 // The last tool looks only for agent configuration.
                 assert_eq!(found.contains("config.rs"), tool < 4, "{tool}: {found}");
                 assert!(!found.contains("my_secret"), "{tool}: {found}");
+                let found: Value = serde_json::from_str(&found).unwrap();
+                let skipped = found["skipped_files"].as_u64();
+                assert_eq!(skipped, (tool < 4).then_some(1), "{tool}: {found}");
             } else {
                 let refused = error_text(result);
                 assert!(refused.contains("Access denied"), "{tool}: {refused}");
             }
         }
     }
-    let file = tmp.path().join("credential_guard/config.rs");
     let folder = tmp.path().join("credential_guard");
-    let found = search_resource(json!({"uri": folder, "pattern": "^x"}), &state).await;
-    let found: Value = serde_json::from_str(&found.unwrap()).unwrap();
+    let file = folder.join("config.rs");
+    let hit = json!({"path": file, "line": 3, "snippet": "x"});
+    let find = || async {
+        let found = search_resource(json!({"uri": folder, "pattern": "^x"}), &state).await;
+        serde_json::from_str::<Value>(&found.unwrap()).unwrap()
+    };
     assert_eq!(
-        found,
-        json!({"matches": [{"path": file, "line": 3, "snippet": "x"}], "truncated": false})
+        find().await,
+        json!({"matches": [hit], "truncated": false, "skipped_files": 1})
     );
+    fs::remove_file(folder.join("my_secret.rs")).unwrap();
+    assert_eq!(find().await, json!({"matches": [hit], "truncated": false}));
+}
+
+#[tokio::test]
+async fn scans_count_the_files_they_skip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+    let root = tmp.path().join("src");
+    fs::create_dir(&root).unwrap();
+    // The refused file sorts first, so a scan that stops at its limit has met it.
+    fs::write(root.join("a_secret.rs"), "fn alpha() {}\n").unwrap();
+    fs::write(root.join("b.rs"), "fn alpha() {} // TODO {\n").unwrap();
+    for limit in [1, 50] {
+        for (tool, result) in [
+            lsp_inspect(json!({"action": "diagnostics", "path": root})).await,
+            lsp_inspect(json!({"action": "code_action_preview", "path": root})).await,
+            lsp_inspect(json!({"action": "references", "path": root, "symbol": "alpha"})).await,
+            lsp_inspect(json!({"action": "workspace_symbols", "path": root, "limit": limit})).await,
+            ast_search(json!({"pattern": "alpha", "path": root, "limit": limit})).await,
+            search_resource(
+                json!({"uri": root, "pattern": "alpha", "limit": limit}),
+                &state,
+            )
+            .await,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let found: Value = serde_json::from_str(&result.unwrap()).unwrap();
+            assert_eq!(found["skipped_files"], 1, "{tool}: {found}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn replacing_names_lists_the_files_it_could_not_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (open, refused) = (
+        tmp.path().join("lib.rs"),
+        tmp.path().join("secret_store.rs"),
+    );
+    for apply in [false, true] {
+        for tool in ["rename", "ast"] {
+            fs::write(&open, "struct Thing;\n").unwrap();
+            fs::write(&refused, "struct Thing;\n").unwrap();
+            let reply = if tool == "rename" {
+                let action = if apply {
+                    "rename_apply"
+                } else {
+                    "rename_preview"
+                };
+                let params = json!({"action": action, "path": tmp.path(), "symbol": "Thing", "replacement": "Other"});
+                lsp_inspect(params).await
+            } else {
+                let params = json!({"action": "replace", "path": tmp.path(), "pattern": "Thing", "replacement": "Other", "dry_run": !apply});
+                ast_search(params).await
+            };
+            let reply: Value = serde_json::from_str(&reply.unwrap()).unwrap();
+            let changed = if tool == "rename" { "files" } else { "touched" };
+            assert_eq!(reply["applied"], apply, "{reply}");
+            assert_eq!(reply[changed].as_array().unwrap().len(), 1, "{reply}");
+            assert_eq!(reply[changed][0]["path"], json!(open), "{reply}");
+            assert_eq!(reply["skipped"], json!([refused]), "{reply}");
+            let name = if apply { "Other" } else { "Thing" };
+            assert_eq!(
+                fs::read_to_string(&open).unwrap(),
+                format!("struct {name};\n")
+            );
+            assert_eq!(fs::read_to_string(&refused).unwrap(), "struct Thing;\n");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_file_is_renamed_where_it_leads() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    // The folder for temporary files is itself a link on macOS.
+    let work = fs::canonicalize(tmp.path()).unwrap();
+    let (real, link) = (work.join("shared/lib.rs"), work.join("lib.rs"));
+    fs::create_dir(work.join("shared")).unwrap();
+    symlink(&real, &link).unwrap();
+    symlink(work.join("shared"), work.join("alias")).unwrap();
+    for (root, reported) in [
+        (link.clone(), real.clone()),
+        (work.join("alias"), work.join("alias/lib.rs")),
+    ] {
+        fs::write(&real, "struct Thing;\n").unwrap();
+        for action in ["rename_preview", "rename_apply"] {
+            let params =
+                json!({"action": action, "path": root, "symbol": "Thing", "replacement": "Other"});
+            let reply = lsp_inspect(params).await.unwrap();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["files"][0]["path"], json!(reported), "{reply}");
+        }
+        assert_eq!(fs::read_to_string(&real).unwrap(), "struct Other;\n");
+    }
+    assert!(link.is_symlink());
+}
+
+#[tokio::test]
+async fn a_local_file_over_the_size_limit_is_left_to_read_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+    let path = tmp.path().join("build.log");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(MAX_LOCAL_RESOURCE_BYTES as u64).unwrap();
+    let read = || read_resource(json!({"uri": path, "max_chars": 1}), &state);
+    assert_eq!(read().await.unwrap(), "\0...");
+    file.set_len(MAX_LOCAL_RESOURCE_BYTES as u64 + 1).unwrap();
+    let refused = error_text(read().await);
+    assert!(refused.contains("page it with read_file"), "{refused}");
 }
 
 #[tokio::test]
@@ -260,7 +385,7 @@ async fn replacing_words_reports_only_files_that_hold_one() {
     ] {
         let root = tmp.path().to_path_buf();
         let replaced = replace_in_files(root, words.clone(), "new".into(), apply).await;
-        assert_eq!(replaced.unwrap(), touched);
+        assert_eq!(replaced.unwrap(), (touched, vec![]));
     }
     assert_eq!(
         fs::read_to_string(&held).unwrap(),
@@ -335,6 +460,36 @@ fn debug_adapters_must_be_on_this_machine() {
         let params = json!({"action": "connect_initialize", "host": "localhost", "port": port});
         let reply: Value = serde_json::from_str(&debug_probe(params).await.unwrap()).unwrap();
         assert_eq!(reply, json!({"connected": true, "response": "ready"}));
+    });
+}
+
+#[test]
+fn looking_up_a_debug_adapter_counts_towards_the_time_limit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        // Names are looked up on the blocking thread, so a busy one stands for a slow lookup.
+        let (_free, busy) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = busy.recv_timeout(Duration::from_secs(10));
+        });
+        let params = json!({"action": "connect_initialize", "host": "localhost", "port": 4711});
+        let probe = tokio::spawn(debug_probe(params));
+        let let_probe_run = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let_probe_run().await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        let_probe_run().await;
+        assert!(probe.is_finished());
+        let stopped = error_text(probe.await.unwrap());
+        assert!(stopped.contains("DAP initialize timed out"), "{stopped}");
     });
 }
 

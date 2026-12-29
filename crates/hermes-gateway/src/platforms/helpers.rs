@@ -547,10 +547,16 @@ pub(crate) mod file_image_check {
     ) {
         let server = MockServer::start().await;
         Mock::given(any())
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "fixture",
-                "media_id": "fixture",
-            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-encrypted-param", "fixture")
+                    .set_body_json(serde_json::json!({
+                        "access_token": "fixture",
+                        "media_id": "fixture",
+                        "file_info": "fixture",
+                        "upload_param": "fixture",
+                    })),
+            )
             .mount(&server)
             .await;
         let proxy = AdapterProxyConfig {

@@ -1419,7 +1419,9 @@ mod tests {
             .execute(json!({"path": "/tmp/test.txt"}))
             .await
             .unwrap();
-        assert!(result.contains("/tmp/test.txt"));
+        // The backend is given the absolute path, which on Windows names a drive.
+        let path = std::path::absolute("/tmp/test.txt").unwrap();
+        assert_eq!(result, format!("contents of {}", path.display()));
     }
 
     #[tokio::test]

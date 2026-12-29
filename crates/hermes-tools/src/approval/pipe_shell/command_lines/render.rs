@@ -14,11 +14,6 @@ const PLAIN_ARGS: &[&str] = &[
     "systemctl",
     "init",
     "telinit",
-    "shutdown",
-    "reboot",
-    "halt",
-    "poweroff",
-    "chmod",
     "docker",
     "apt",
     "apt-get",
@@ -30,15 +25,7 @@ const PLAIN_ARGS: &[&str] = &[
     "mv",
     "install",
     "sed",
-    "tee",
-    "kill",
     "killall",
-    "crontab",
-    "iptables",
-    "ifconfig",
-    "shred",
-    "wipefs",
-    "format",
 ];
 
 /// Where git's subcommand stands in `words`, the first of which is `git`.
@@ -69,7 +56,7 @@ pub(super) fn dequoted(words: &[&Word], start: Option<usize>) -> Range<usize> {
         let values = words[at..].iter().map(|word| word.value.as_str());
         return git_subcommand_at(values).map_or(0..0, |sub| at + sub..at + sub + 1);
     }
-    if PLAIN_ARGS.contains(&program.as_str()) || program.starts_with("mkfs") {
+    if PLAIN_ARGS.contains(&program.as_str()) {
         return at..words.len();
     }
     0..0

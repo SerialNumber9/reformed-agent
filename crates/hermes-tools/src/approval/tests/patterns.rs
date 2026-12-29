@@ -267,7 +267,9 @@ async fn custom_approval_patterns_keep_denial_ahead_of_confirmation() {
 
     for (command, expected) in [
         ("dangerous_cmd", ApprovalDecision::Denied),
+        ("dange'rous'_cmd", ApprovalDecision::Denied),
         ("cautious_cmd", ApprovalDecision::RequiresConfirmation),
+        ("cau'tious'_cmd", ApprovalDecision::RequiresConfirmation),
         ("safe_cmd", ApprovalDecision::Approved),
     ] {
         assert_eq!(manager.check_approval(command), expected, "{command}");
@@ -490,4 +492,16 @@ fn test_colon_before_a_dev_redirect_is_not_denied() {
             "{command:?} must stay denied"
         );
     }
+}
+
+#[test]
+fn a_where_in_another_command_does_not_limit_a_delete() {
+    assert_decision(
+        &["psql -c 'delete from t'; echo ' where '"],
+        ApprovalDecision::RequiresConfirmation,
+    );
+    assert_decision(
+        &["psql -c 'delete from t where x=1'; echo ok"],
+        ApprovalDecision::Approved,
+    );
 }

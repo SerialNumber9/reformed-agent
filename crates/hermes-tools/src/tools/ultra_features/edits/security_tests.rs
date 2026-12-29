@@ -25,6 +25,84 @@ async fn cancelling_a_caller_does_not_release_a_running_edit() {
     drop(lock.lock().await);
 }
 
+/// A runtime with one thread for blocking work, so that a test can keep it busy.
+fn one_blocking_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+/// Lets every task that can go on do so.
+async fn let_tasks_run() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Starts `call`, which edits the file of `lock`, and cancels it once its blocking step waits
+/// for the thread of `one_blocking_thread`. Dropping the result frees that thread.
+async fn cancel_with_the_edit_queued(
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    path: &Path,
+    call: impl std::future::Future<Output = Result<String, ToolError>> + Send + 'static,
+) -> std::sync::mpsc::Sender<()> {
+    // The first check in a process reads the profile's settings on the blocking thread.
+    hermes_config::tool_guard::check_write(path).await.unwrap();
+    let turn = lock.clone().lock_owned().await;
+    let holders = Arc::strong_count(lock);
+    let caller = tokio::spawn(call);
+    while Arc::strong_count(lock) == holders && !caller.is_finished() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let (free, busy) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || {
+        let _ = busy.recv_timeout(std::time::Duration::from_secs(10));
+    });
+    drop(turn);
+    let_tasks_run().await;
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    free
+}
+
+#[test]
+fn a_cancelled_accept_keeps_its_turn_until_its_status_is_saved() {
+    one_blocking_thread().block_on(async {
+        let (_tmp, state, target, id) = seed_file_write_txn("old", "new").await;
+        let accept = || {
+            let (state, params) = (state.clone(), json!({"action": "accept", "id": id}));
+            async move { transaction_preview(params, &state).await }
+        };
+        let lock = file_edit_lock(&target).await;
+        let free = cancel_with_the_edit_queued(&lock, &target, accept()).await;
+        let second = tokio::spawn(accept());
+        let_tasks_run().await;
+        drop(free);
+        let refused = second.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains("status is 'accepted'"), "{refused}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    });
+}
+
+#[test]
+fn a_rename_holds_the_file_lock_until_a_cancelled_write_ends() {
+    one_blocking_thread().block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("lib.rs");
+        fs::write(&file, "fn one() {}\n").unwrap();
+        let rename =
+            json!({"action": "rename_apply", "path": file, "symbol": "one", "replacement": "two"});
+        let lock = file_edit_lock(&file).await;
+        let free = cancel_with_the_edit_queued(&lock, &file, lsp_inspect(rename)).await;
+        assert!(lock.try_lock().is_err());
+        drop(free);
+        drop(lock.lock().await);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "fn two() {}\n");
+    });
+}
+
 #[tokio::test]
 async fn cancelling_an_accept_does_not_split_the_edit_from_its_status() {
     for kind in ["file_write", "content_replace"] {
@@ -384,7 +462,9 @@ async fn conflict_backup_and_hash_edit_refuse_symlinks() {
     }))
     .await
     .is_err());
-    assert!(find_conflicts(&link_edit).expect("skip symlink").is_empty());
+    let guard = HostReadGuard::new();
+    let conflicts = find_conflicts(&guard, &link_edit).expect("skip symlink");
+    assert!(conflicts.is_empty());
 }
 
 #[cfg(unix)]

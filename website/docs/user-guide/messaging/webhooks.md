@@ -249,7 +249,7 @@ platforms:
 
 A `generic` timestamp must be within 5 minutes of the gateway's clock.
 
-No scheme signs the route name, so a request captured on one route is also valid on each other route with the same scheme and secret, once per route. Give each route its own `secret` to prevent this.
+No scheme signs the route name, so a request captured on one route is also valid on each other route with the same scheme and secret. A `generic` or `svix` request is accepted once per route. The `github`, `linear` and `gitlab` schemes sign no time, so the same request can be accepted again on any of those routes, the first included, after 600 seconds. Give each route its own `secret`, so that a request is valid on one route only.
 
 ### Secret is required
 

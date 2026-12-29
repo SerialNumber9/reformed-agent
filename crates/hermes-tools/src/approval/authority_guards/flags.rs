@@ -10,6 +10,13 @@ pub(super) fn is_powershell_flag(arg: &str, name: &str) -> bool {
         .is_some_and(|flag| !flag.is_empty() && name.starts_with(flag))
 }
 
+/// Whether `arg` is PowerShell's `-Command` in full or as `-c`.
+pub(super) fn is_powershell_command(arg: &str) -> bool {
+    ["-c", "-command", "/c", "/command"]
+        .iter()
+        .any(|flag| arg.eq_ignore_ascii_case(flag))
+}
+
 /// The subcommand of a package manager, past its options, their values and cargo's
 /// `+toolchain`. `lower` holds the command's words in lower case, `exe` first.
 pub(super) fn package_publish_subcommand<'a>(exe: &str, lower: &'a [String]) -> Option<&'a str> {

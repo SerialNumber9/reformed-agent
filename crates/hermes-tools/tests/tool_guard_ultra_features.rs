@@ -52,6 +52,21 @@ async fn guard_decides_before_ultra_feature_edits_land() {
     assert!(err.contains("guard says no"), "{err}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
 
+    // A preview writes nothing, so the guard is not asked.
+    let preview = find("ultra-feature-2")
+        .execute(json!({
+            "path": path,
+            "old_string": "alpha",
+            "new_string": "beta",
+            "dry_run": true,
+        }))
+        .await
+        .unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["replacements"], 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn alpha() {}\n");
+
     // ultra-feature-6 (lsp_inspect rename_apply)
     let err = find("ultra-feature-6")
         .execute(json!({

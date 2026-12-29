@@ -358,6 +358,36 @@ fn only_a_configured_proxy_may_be_at_a_private_address() {
 }
 
 #[test]
+fn only_the_qq_media_host_may_be_at_a_benchmark_address() {
+    let test = "only_the_qq_media_host_may_be_at_a_benchmark_address";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    with_private_urls("false", |_| async move {
+        for (host, found, allowed) in [
+            (QQ_MULTIMEDIA_HOST, vec!["198.18.0.23", "198.19.0.1"], true),
+            ("Multimedia.NT.qq.com.cn", vec!["198.18.0.23"], true),
+            (QQ_MULTIMEDIA_HOST, vec!["93.184.216.34"], true),
+            (QQ_MULTIMEDIA_HOST, vec!["198.18.0.23", "10.0.0.1"], false),
+            ("a.multimedia.nt.qq.com.cn", vec!["198.18.0.23"], false),
+        ] {
+            let found: Vec<std::net::SocketAddr> = found
+                .into_iter()
+                .map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 0))
+                .collect();
+            let expected = allowed.then(|| found.clone());
+            let checked = SafePublicDnsResolver::with_lookup(
+                CheckedFetchPolicy::HonorPrivateUrlsConfig,
+                move |_| std::future::ready(Ok(found.clone())),
+            );
+            let resolved = CheckedUnlessProxy(checked).resolve(host.parse().unwrap());
+            let resolved = resolved.await.ok().map(Iterator::collect::<Vec<_>>);
+            assert_eq!(resolved, expected, "{host}");
+        }
+    });
+}
+
+#[test]
 fn web_resources_stop_at_the_time_limit() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

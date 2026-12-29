@@ -260,12 +260,26 @@ fn mkfs_and_chmod_arguments_are_read_past_options() {
         "mkfsx -t ext4 /dev/sda",
         "ls -l /dev/sda",
     ]);
-    let broad = ["chmod -v 666 x", "chmod -v o+w x", "chmod -v a+rw x"];
+    let broad = [
+        "chmod -v 666 x",
+        "chmod -v o+w x",
+        "chmod -v a+rw x",
+        "chmod u+x,o+w x",
+        "chmod a+r+w x",
+    ];
     let world_writable = Some("world/other-writable permissions");
     assert_finding(&["chmod -v 777 x"], world_writable);
     assert_finding(&broad, world_writable);
     assert_finding(
-        &["chmod -v 644 x", "chmod -v o+r x", "chmod -v u+w x"],
+        &[
+            "chmod -v 644 x",
+            "chmod -v o+r x",
+            "chmod -v u+w x",
+            "chmod a+rx,u+w x",
+            "chmod a+x,go-w x",
+            "chmod o+r,u+w x",
+            "chmod a+x-w x",
+        ],
         None,
     );
     assert_decision(&["chmod -v 777 x"], ApprovalDecision::RequiresConfirmation);
@@ -338,6 +352,8 @@ fn redirections_with_an_expansion_ask_only_for_a_known_danger() {
             "echo > /dev/udp/$host/53",
             "echo x > /dev/fd/$n",
             "echo x > /dev/pts/$n",
+            "echo AT > /dev/ttyUSB$n",
+            "cat fw > /dev/serial/by-id/usb-*",
             "echo x > \"$root/dev/foo\"",
             staged,
             "echo x > ${DESTDIR}/etc/app.conf",
@@ -388,8 +404,14 @@ fn valued_options_of_nice_timeout_stdbuf_and_ionice_are_skipped() {
         "ionice -n 7 reboot",
         "ionice --class 3 reboot",
         "ionice --classdata 7 reboot",
+        "timeout \"$T\" reboot",
+        "nice -n \"$P\" reboot",
     ]);
-    assert_no_hardline(&["nice -n reboot ls", "timeout reboot ls"]);
+    assert_no_hardline(&[
+        "nice -n reboot ls",
+        "timeout reboot ls",
+        "ionice -p 1 reboot",
+    ]);
     assert_decision(
         &["timeout 30 reboot-check", "nice shutdown-hooks-test"],
         ApprovalDecision::Approved,
@@ -402,7 +424,6 @@ fn plain_arguments_of_guarded_programs_lose_their_quotes() {
         ("rm 'a' 'b c'", "rm a 'b c'"),
         ("rm.exe 'a'", "rm.exe a"),
         ("rm.com 'a'", "rm.com a"),
-        ("mkfs.ext4 'a'", "mkfs.ext4 a"),
         ("ls 'a'", "ls 'a'"),
         ("$d/rm 'a'", "$d/rm 'a'"),
         ("git 'push' 'a'", "git push 'a'"),

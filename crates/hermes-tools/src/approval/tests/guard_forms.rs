@@ -30,8 +30,19 @@ fn authority_guards_read_what_a_posix_shell_runs() {
             "bash -c -o nounset 'git push origin main'",
             "bash $OPTS -c 'git push origin main'",
             "pwsh -c \"bash -c -- 'git push origin main'\"",
+            "timeout 60 pwsh -c \"git push origin $b\"",
         ],
         Some(TargetDescriptor::ShipCodeGitPush),
+    );
+    // Quotes that are part of the code stay, so it is only a string.
+    assert_ship_code(&["timeout 60 pwsh -c '\"git push origin main\"'"], None);
+    assert_windows_floor(
+        &["$(rm -r C:/)", "nice rm -r C:/"],
+        Some(TargetDescriptor::WinFloorDriveRootDelete),
+    );
+    assert_windows_floor(
+        &["timeout 5 pwsh -File x.ps1"],
+        Some(TargetDescriptor::WinFloorUnparsedCommand),
     );
     // What cannot be read as shell code may hide a push.
     let unread = ["$(git push origin main); ec{ho,x}", "ec{ho,x}", "bash -c"];
@@ -106,11 +117,25 @@ fn powershell_flags_are_read_in_every_form() {
             "pwsh /co 'git push origin main'",
             "pwsh -cwa 'git push origin main'",
             "pwsh -CommandWithArgs 'git push origin main'",
+            "pwsh -wd /co -c 'git push origin main'",
+            "pwsh -File x.ps1 -c 'git push origin main'",
         ],
         Some(TargetDescriptor::ShipCodeGitPush),
     );
+    let scripts = [
+        "pwsh -fi x.ps1",
+        "pwsh --file x.ps1",
+        "pwsh /File x.ps1",
+        "pwsh -File x.ps1 --command build",
+        "powershell -File x.ps1 -com foo",
+        "pwsh -File x.ps1 /co foo",
+        "pwsh -File x.ps1 -c foo",
+        "pwsh -wd /co -File x.ps1",
+    ];
+    assert_windows_floor(&scripts, Some(TargetDescriptor::WinFloorUnparsedCommand));
+    assert_decision(&scripts, ApprovalDecision::RequiresConfirmation);
     assert_windows_floor(
-        &["pwsh -fi x.ps1", "pwsh --file x.ps1", "pwsh /File x.ps1"],
+        &["pwsh -c pwsh -c pwsh -c pwsh -c pwsh -c ls", "pwsh -c"],
         Some(TargetDescriptor::WinFloorUnparsedCommand),
     );
     assert_windows_floor(
@@ -129,6 +154,9 @@ fn powershell_flags_are_read_in_every_form() {
         "pwsh /",
         "pwsh -ep Bypass",
         "pwsh x.ps1",
+        "pwsh -c Get-ChildItem -File",
+        "pwsh /Command Get-ChildItem -File",
+        "pwsh -c pwsh -c pwsh -c pwsh -c ls",
     ];
     assert_windows_floor(&plain, None);
     assert_ship_code(&plain, None);
@@ -142,6 +170,9 @@ fn package_publishing_is_found_past_options_and_their_values() {
             "cargo +nightly publish",
             "cargo --config x publish",
             "cargo --color never publish",
+            "cargo -C d publish",
+            "cargo -Z x publish",
+            "cargo --manifest-path x/Cargo.toml publish",
             "npm --verbose publish",
             "npm -- publish",
             "npm --prefix . publish",
@@ -149,8 +180,16 @@ fn package_publishing_is_found_past_options_and_their_values() {
             "npm --tag beta publish",
             "npm --otp 123456 publish",
             "npm --registry https://r.test publish",
+            "npm -C d publish",
+            "npm --userconfig f publish",
+            "npm --workspace a publish",
+            "npm -w a publish",
             "pnpm -C . publish",
+            "pnpm --dir d publish",
+            "pnpm --filter a publish",
+            "pnpm -F a publish",
             "yarn --cwd . publish",
+            "yarn --use-yarnrc f publish",
             "twine --verbose upload dist/x",
             "gem push x.gem",
         ],
@@ -229,4 +268,31 @@ fn recursive_root_deletes_and_shutdowns_stay_on_the_windows_floor() {
         Some(TargetDescriptor::WinFloorSystemShutdown),
     );
     assert_windows_floor(&["shutdown /a", "shutdown"], None);
+}
+
+#[test]
+fn quoted_arguments_of_guarded_programs_match_the_patterns() {
+    assert_decision(
+        &[
+            "dd o'f'=x",
+            "systemctl 'stop' x",
+            "docker 'rm' x",
+            "apt 'install' x",
+            "apt-get 'install' x",
+            "yum 'install' x",
+            "dnf 'install' x",
+            "pacman 'install' x",
+            "brew 'install' x",
+            "cp x '/etc/y'",
+            "mv x '/etc/y'",
+            "install x '/etc/y'",
+            "sed -i s/a/b/ '/etc/y'",
+            "killall -s '9' x",
+        ],
+        ApprovalDecision::RequiresConfirmation,
+    );
+    assert_decision(
+        &["init '0'", "telinit '6'", "rm -rf '/ETC'"],
+        ApprovalDecision::Denied,
+    );
 }

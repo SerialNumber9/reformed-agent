@@ -469,16 +469,19 @@ fn is_fake_ip(addr: &SocketAddr) -> bool {
     matches!(addr.ip().to_canonical(), IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))
 }
 
-/// The addresses in `found` for a proxy or when all are fake IPs, else what `checked` allows.
+/// All of `found` for a proxy, else its fake IPs, else what `checked` allows.
 async fn allow_or_check(
     is_proxy: bool,
-    found: Vec<SocketAddr>,
+    mut found: Vec<SocketAddr>,
     checked: Resolving,
 ) -> Result<Addrs, Box<dyn std::error::Error + Send + Sync>> {
-    if is_proxy || found.iter().all(is_fake_ip) {
-        return Ok(Box::new(found.into_iter()));
+    if !is_proxy {
+        found.retain(is_fake_ip);
+        if found.is_empty() {
+            return checked.await;
+        }
     }
-    checked.await
+    Ok(Box::new(found.into_iter()))
 }
 
 /// Connect-time DNS-pinning resolver for gateway media downloads.
@@ -518,22 +521,28 @@ impl MediaDnsResolver {
         self.proxy_hosts.contains(&name.to_ascii_lowercase())
     }
 
-    fn has_exception(&self, name: &str) -> bool {
-        self.is_configured_proxy_host(name) || name.eq_ignore_ascii_case(QQ_MEDIA_HOST)
+    /// What a client may connect to for `name`. Only a host with an exception runs `lookup`.
+    fn resolve_with(
+        &self,
+        name: Name,
+        lookup: impl std::future::Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static,
+    ) -> Resolving {
+        let is_proxy = self.is_configured_proxy_host(name.as_str());
+        let has_exception = is_proxy || name.as_str().eq_ignore_ascii_case(QQ_MEDIA_HOST);
+        let checked = self.inner.resolve(name);
+        if !has_exception {
+            return checked;
+        }
+        Box::pin(async move { allow_or_check(is_proxy, lookup.await?, checked).await })
     }
 }
 
 impl Resolve for MediaDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let checked = self.inner.resolve(name);
-        if !self.has_exception(&host) {
-            return checked;
-        }
-        let is_proxy = self.is_configured_proxy_host(&host);
-        Box::pin(async move {
-            let found = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            allow_or_check(is_proxy, found, checked).await
+        self.resolve_with(name, async move {
+            let found = tokio::net::lookup_host((host, 0)).await;
+            found.map(|addrs| addrs.collect())
         })
     }
 }
@@ -1896,28 +1905,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_proxy_or_an_all_fake_ip_answer_skips_the_address_check() {
+    async fn only_a_proxy_or_a_fake_ip_skips_the_address_check() {
         for (is_proxy, found, allowed) in [
-            (true, vec!["127.0.0.1"], Some(1)),
+            (true, vec!["127.0.0.1", "198.18.0.23"], Some(2)),
+            (false, vec![], None),
             (false, vec!["127.0.0.1"], None),
             (false, vec!["198.18.0.23", "198.19.255.1"], Some(2)),
             (false, vec!["::ffff:198.18.0.23"], Some(1)),
-            (false, vec!["198.18.0.23", "10.0.0.1"], None),
+            // The other addresses are left out, so a private one is never dialled.
+            (false, vec!["198.18.0.23", "10.0.0.1"], Some(1)),
+            (false, vec!["198.18.0.23", "2402:4e00::1"], Some(1)),
             (false, vec!["198.17.255.255"], None),
             (false, vec!["198.20.0.0"], None),
             (false, vec!["2001:db8::1"], None),
         ] {
-            let addrs = found
-                .iter()
-                .map(|ip| SocketAddr::new(ip.parse().unwrap(), 0))
-                .collect();
             let refused: Resolving = Box::pin(async {
                 Err::<Addrs, Box<dyn std::error::Error + Send + Sync>>("refused".into())
             });
-            let answer = allow_or_check(is_proxy, addrs, refused).await;
-            let count = answer.ok().map(|addrs| addrs.count());
-            assert_eq!(count, allowed, "{is_proxy} {found:?}");
+            let answer = allow_or_check(is_proxy, socket_addrs(&found), refused).await;
+            let kept = answer.ok().map(Iterator::collect::<Vec<_>>);
+            let expected = allowed.map(|count| socket_addrs(&found[..count]));
+            assert_eq!(kept, expected, "{is_proxy} {found:?}");
         }
+    }
+
+    fn socket_addrs(ips: &[&str]) -> Vec<SocketAddr> {
+        ips.iter()
+            .map(|ip| SocketAddr::new(ip.parse().unwrap(), 0))
+            .collect()
     }
 
     /// Runs `test` in a process of its own and returns true, or clears the proxy variables of
@@ -1942,11 +1957,8 @@ mod tests {
         }
         let direct = MediaDnsResolver::from_env();
         for host in ["localhost", "metadata.google.internal"] {
-            assert!(!direct.has_exception(host), "{host}");
             assert!(direct.resolve(host.parse().unwrap()).await.is_err());
         }
-        assert!(direct.has_exception("Multimedia.nt.qq.com.cn"));
-        assert!(!direct.is_configured_proxy_host(QQ_MEDIA_HOST));
 
         let address = || Some("http://LocalHost:3128".to_string());
         let mut resolvers = vec![
@@ -1964,11 +1976,27 @@ mod tests {
             resolvers.push(MediaDnsResolver::from_env());
             std::env::remove_var(key);
         }
+        let found = ["198.18.0.23", "10.0.0.1"];
         for (idx, resolver) in resolvers.iter().enumerate() {
-            assert!(resolver.has_exception("LOCALHOST"), "{idx}");
-            assert!(!resolver.has_exception("other.example"), "{idx}");
-            let answer = resolver.resolve("localhost".parse().unwrap()).await;
-            assert!(answer.is_ok(), "{idx}");
+            let mut answer = resolver
+                .resolve("localhost".parse().unwrap())
+                .await
+                .unwrap();
+            assert!(answer.next().unwrap().ip().is_loopback(), "{idx}");
+
+            // The proxy gets each address and the QQ host the fake one. The last host, whose
+            // name is always refused, gets none.
+            for (host, allowed) in [
+                ("LOCALHOST", Some(2)),
+                ("Multimedia.nt.qq.com.cn", Some(1)),
+                ("metadata.google.internal", None),
+            ] {
+                let lookup = std::future::ready(Ok(socket_addrs(&found)));
+                let answer = resolver.resolve_with(host.parse().unwrap(), lookup).await;
+                let kept = answer.ok().map(Iterator::collect::<Vec<_>>);
+                let expected = allowed.map(|count| socket_addrs(&found[..count]));
+                assert_eq!(kept, expected, "{idx} {host}");
+            }
         }
     }
 

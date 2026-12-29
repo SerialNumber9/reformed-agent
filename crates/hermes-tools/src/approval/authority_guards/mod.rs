@@ -16,7 +16,7 @@ use classify::{
     classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
     strip_heredoc_bodies,
 };
-use flags::is_powershell_flag;
+use flags::{is_powershell_command, is_powershell_flag};
 
 use super::pipe_shell::command_lines::{command_lines, shell_code};
 use super::CommandGuardResult;
@@ -258,19 +258,26 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
             tree.uncertain = true;
         }
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
-        if let Some(pos) = slice
+        // The words after `-File` belong to a script, which is not read.
+        let first = slice
             .iter()
-            .position(|t| is_powershell_flag(t, "commandwithargs") || is_powershell_flag(t, "cwa"))
-        {
-            if pos + 1 == slice.len() {
-                tree.uncertain = true;
-            } else if pos + 2 == slice.len() {
-                collect_command_tree(&slice[pos + 1], depth + 1, tree);
-            } else {
-                process_tokens(&slice[pos + 1..], depth + 1, tree);
-            }
-        } else if slice.iter().skip(1).any(|t| is_powershell_flag(t, "file")) {
+            .find(|t| is_powershell_command(t) || is_powershell_flag(t, "file"));
+        if first.is_some_and(|t| !is_powershell_command(t)) {
             tree.uncertain = true;
+        }
+        let abbreviated =
+            |t: &String| is_powershell_flag(t, "commandwithargs") || is_powershell_flag(t, "cwa");
+        // An abbreviation may also be another option's value (`-wd /co -c code`).
+        let named = slice.iter().position(|t| is_powershell_command(t));
+        for pos in [named, slice.iter().position(abbreviated)]
+            .into_iter()
+            .flatten()
+        {
+            match &slice[pos + 1..] {
+                [] => tree.uncertain = true,
+                [code] => collect_command_tree(code, depth + 1, tree),
+                words => process_tokens(words, depth + 1, tree),
+            }
         }
     }
 }
@@ -302,7 +309,15 @@ fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) -> bool {
         return false;
     };
     for args in read.commands {
-        let tokens: Vec<String> = args.into_iter().map(|arg| arg.text).collect();
+        // A word with an expansion keeps its quotes, which would hide the code it holds.
+        let tokens: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                let inner = arg.text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+                let inner = inner.filter(|_| arg.computed);
+                inner.unwrap_or(&arg.text).to_string()
+            })
+            .collect();
         process_tokens(&tokens, 0, tree);
     }
     true

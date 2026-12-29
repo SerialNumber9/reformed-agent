@@ -354,3 +354,42 @@ fn hardening_env_split_gnu_escapes_quotes_and_vars() {
     assert_eq!(lines("bash -c $'echo \\303\\251'")[1], "echo é");
     assert_eq!(lines("bash -c $'echo \\c?'")[1], "echo \x7f");
 }
+
+#[test]
+fn a_quoted_value_of_nice_timeout_stdbuf_or_ionice_names_no_command() {
+    let values = [
+        "timeout \"$T\" make",
+        "timeout -k \"$K\" \"${T:-60}\" make",
+        "/usr/bin/nice -n \"$P\" cargo build",
+        "stdbuf -o \"$MODE\" ls",
+        "ionice -c \"$CLASS\" ls",
+        // These change running processes.
+        "ionice -c3 -p $$",
+        "ionice -p $$ $other",
+        "ionice -c3 -p$$",
+        "ionice -P $group",
+        "ionice -u $user",
+        "ionice --pid $$",
+        "ionice --pgid $group",
+        "ionice --uid=$user",
+    ];
+    assert_decision(&values, ApprovalDecision::Approved);
+    assert_finding(&values, None);
+    assert_asks(
+        &[
+            "timeout $T make",
+            "timeout \"$@\" make",
+            "timeout \"${a[@]}\" make",
+            "timeout \"${!x}\" make",
+            "timeout \"$a\"$b\"$c\" make",
+            "timeout \"$T\" \"$cmd\"",
+            "timeout \"$T\" env -u \"$x\" ls",
+            "nice \"$x\" ls",
+            "\"$d/nice\" ls",
+            "flock \"$lock\" ls",
+            "ionice -c $c -p 1",
+            "ionice -${c}p 1",
+        ],
+        COMPUTED,
+    );
+}

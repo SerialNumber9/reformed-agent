@@ -83,6 +83,18 @@ mod weixin_send_file_tests {
     }
 
     #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        crate::platforms::helpers::file_image_check::check_file_images("/upload", |url, proxy| {
+            WeChatAdapter::new(WeixinConfig {
+                proxy,
+                ..sample_cfg(&url)
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn only_a_successful_upload_can_supply_a_media_reference() {
         let mut file = tempfile::Builder::new()
             .suffix(".txt")
@@ -422,6 +434,58 @@ mod weixin_image_url_tests {
                 }
                 (read, expected) => panic!("{read:?} instead of {expected:?}"),
             }
+            drop(server.await.unwrap());
+        }
+    }
+
+    /// The proxy has a name that resolves to loopback, which only the configured proxy may.
+    #[tokio::test]
+    async fn a_download_through_the_configured_proxy_stops_at_the_shared_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cap = crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES;
+        for (size, expected) in [
+            (cap, "weixin read body: ".to_string()),
+            (
+                cap + 1,
+                format!("weixin media Content-Length {} exceeds cap {cap}", cap + 1),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n");
+                stream.write_all(head.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+                stream
+            });
+            let adapter = WeChatAdapter::new(WeixinConfig {
+                account_id: "media-cap-acct".into(),
+                token: "tok".into(),
+                base_url: "http://127.0.0.1:1".into(),
+                cdn_base_url: "http://127.0.0.1:1".into(),
+                dm_policy: "open".into(),
+                group_policy: "disabled".into(),
+                allow_from: vec![],
+                group_allow_from: vec![],
+                proxy: AdapterProxyConfig {
+                    http_proxy: Some(format!("http://localhost:{port}")),
+                    socks_proxy: None,
+                },
+            })
+            .expect("adapter");
+            // A public address, so that the URL check passes. The proxy answers for it.
+            let url = "http://93.184.216.34/media";
+            let timeout = std::time::Duration::from_secs(30);
+            let error = WeChatAdapter::download_bytes_http(&adapter.inner, url, timeout)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, GatewayError::ConnectionFailed(m) if m.starts_with(&expected)),
+                "{size}: {error}"
+            );
             drop(server.await.unwrap());
         }
     }

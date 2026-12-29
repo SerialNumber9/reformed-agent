@@ -332,17 +332,20 @@ pub async fn setup(model: Option<&str>, open_browser: bool) -> Result<bool, Agen
 
     println!("\n✅ Login successful!");
 
-    // Save token
-    save_token(&token, &username)?;
-    println!("   Token saved to ~/.hermes/lumio.json");
-
-    // Configure provider
-    configure_provider(&token, model)?;
+    store_login(&token, &username, model)?;
 
     println!("\n🚀 Lumio configured! Model: {model}");
     println!("   Top up: {LUMIO_BASE_URL}/console/topup");
     println!();
     Ok(true)
+}
+
+/// Configure the provider, then save the token, so that a token `.env` cannot hold changes no file.
+fn store_login(token: &str, username: &str, model: &str) -> Result<(), AgentError> {
+    configure_provider(token, model)?;
+    save_token(token, username)?;
+    println!("   Token saved to ~/.hermes/lumio.json");
+    Ok(())
 }
 
 /// Write Lumio credentials into hermes config.
@@ -401,7 +404,10 @@ fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    hermes_config::atomic_write_owner_only(&config_path, config_content.as_bytes())
+    // The key is in .env, so config.yaml keeps its access and may have a second name.
+    hermes_config::loader::resolve_credential_link_target(&config_path)
+        .map_err(|e| AgentError::Io(format!("Failed to write config: {e}")))?;
+    hermes_config::atomic_write_bytes(&config_path, config_content.as_bytes())
         .map_err(|e| AgentError::Io(format!("Failed to write config: {e}")))?;
 
     Ok(())
@@ -798,13 +804,25 @@ mod tests {
             "good\0",
             "goodOPENAI_BASE_URL=https://evil.example",
         ] {
-            let err = configure_provider(token, "model-x").unwrap_err();
+            let err = store_login(token, "alice", "model-x").unwrap_err();
             assert!(err.to_string().contains("as one value"), "{token:?}: {err}");
-            assert!(!dir.path().join(".env").exists(), "{token:?}");
+            let mut files = std::fs::read_dir(dir.path()).unwrap();
+            assert!(files.next().is_none(), "{token:?}");
         }
 
-        save_token("tok-secret", "alice").unwrap();
+        store_login("tok-secret", "alice", "model-x").unwrap();
+        assert_eq!(load_token().unwrap().token, "tok-secret");
+
+        // A config.yaml with a second name is written, and keeps its access.
+        let config = dir.path().join("config.yaml");
+        std::fs::write(&config, "theme: dark\n").unwrap();
+        std::fs::hard_link(&config, dir.path().join("config.other")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
         configure_provider("tok-secret", "model-x").unwrap();
+        let written = std::fs::read_to_string(&config).unwrap();
+        assert!(written.contains("provider: lumio"), "{written}");
 
         #[cfg(unix)]
         {
@@ -821,6 +839,8 @@ mod tests {
                 & 0o777;
             assert_eq!(token_mode, 0o600, "lumio.json must be 0600");
             assert_eq!(env_mode, 0o600, ".env must be 0600");
+            let config_mode = std::fs::metadata(&config).unwrap().permissions().mode();
+            assert_eq!(config_mode & 0o777, 0o644, "config.yaml keeps its mode");
 
             // Symlinked config.yaml must stay a symlink while updating its target.
             let target_dir = tempfile::tempdir().unwrap();

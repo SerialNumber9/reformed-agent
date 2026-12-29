@@ -35,8 +35,8 @@ pub(super) struct Wrapper {
     /// Short and long options that take the next word as their value.
     short: &'static str,
     long: &'static [&'static str],
-    /// Options after which no program runs: a lookup (`sudo -l`) or a reattach
-    /// (`screen -r name`).
+    /// Options after which no program runs: a lookup (`sudo -l`), a reattach
+    /// (`screen -r name`) or a change to running processes (`ionice -p 12`).
     query_short: &'static str,
     query_long: &'static [&'static str],
     /// Options whose value is a command string (`env -S`, `flock -c`).
@@ -127,6 +127,8 @@ const WRAPPERS: &[Wrapper] = &[
     Wrapper {
         short: "cn",
         long: &["class", "classdata"],
+        query_short: "pPu",
+        query_long: &["pid", "pgid", "uid"],
         ..bare!("ionice")
     },
     // bash's `time` keyword (`time -p`) and GNU time (`/usr/bin/time -o f`).
@@ -172,6 +174,26 @@ pub(super) struct ProgramResult {
     pub(super) carrier: Vec<String>,
 }
 
+/// Wrappers whose number or mode is often a variable (`timeout "$T" make`).
+const VALUE_WRAPPERS: &[&str] = &["nice", "timeout", "stdbuf", "ionice"];
+
+/// Whether an expansion in `words[at]` may name a command. `commands` holds the
+/// words [`program`] recorded. As a value of `VALUE_WRAPPERS` one in double quotes
+/// cannot: it stays 1 word unless it is or names a list (`"$@"`, `"${a[@]}"`, `"${!x}"`).
+pub(super) fn may_name_command(text: &str, words: &[&Word], commands: &[usize], at: usize) -> bool {
+    let raw = |at: usize| &text[words[at].start..words[at].end];
+    let one_word = raw(at)
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|inner| !inner.contains(['"', '@', '!']));
+    let owner = commands.iter().rfind(|&&command| command <= at);
+    let value = owner.is_some_and(|&owner| {
+        let name = CommandName::new(raw(owner), &words[owner].value);
+        owner != at && name.is(VALUE_WRAPPERS)
+    });
+    words[at].computed && !(one_word && value)
+}
+
 fn long_prefix(list: &[&str], name: &str) -> bool {
     !name.is_empty() && list.iter().any(|opt| opt.starts_with(name))
 }
@@ -199,7 +221,13 @@ impl Wrapper {
                     Some(flag) => {
                         let Some((skip, code)) = self.option(flag, words.get(at + 1).copied())
                         else {
-                            return Ok(Err(words.len()));
+                            if self.name != "ionice" {
+                                return Ok(Err(words.len()));
+                            }
+                            // Only process numbers follow (`-p $$`, `-p$$`).
+                            let raw = text[word.start..word.end].trim_start_matches('-');
+                            let query = raw.starts_with(['p', 'P', 'u']);
+                            return Ok(Err(at + usize::from(!query)));
                         };
                         if let Some(code) = code {
                             let code_end = at + 1 + skip;

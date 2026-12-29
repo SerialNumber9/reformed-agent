@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::manager_contract::CaptureMessages;
 use super::*;
 use crate::client::make_managed_client;
 use hermes_core::{JsonSchema, ToolError, ToolHandler, ToolSchema};
@@ -245,6 +246,10 @@ async fn capability_tool_collision_and_untrusted_approval_are_enforced() {
 
 #[tokio::test]
 async fn capability_tools_respect_server_allow_and_deny_lists() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let _log = tracing::subscriber::set_default(CaptureMessages(Arc::clone(&messages)));
+    // With a second subscriber, a test on another thread cannot turn these messages off.
+    let _second = tracing::Dispatch::new(CaptureMessages(Arc::default()));
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
     let transport = FakeTransport::new(
         vec![
@@ -259,10 +264,11 @@ async fn capability_tools_respect_server_allow_and_deny_lists() {
     let config = McpServerConfig::stdio("demo", vec![])
         .with_allowed_tools(vec![
             "ping".into(),
-            "list_resources".into(),
+            // A list may use the name the agent sees, too.
+            "mcp_docs_list_resources".into(),
             "read_resource".into(),
         ])
-        .with_denied_tools(vec!["read_resource".into()]);
+        .with_denied_tools(vec!["mcp_docs_read_resource".into()]);
     let mut client = McpClient::new(config);
     client
         .finish_connect_with_transport(Box::new(transport))
@@ -289,6 +295,14 @@ async fn capability_tools_respect_server_allow_and_deny_lists() {
         registry.get_tool("mcp_docs_get_prompt").is_none(),
         "capability tool absent from allowed_tools must not be registered"
     );
+    let skipped: Vec<String> = ["read_resource", "list_prompts", "get_prompt"]
+        .map(|tool| {
+            format!("INFO Skipping MCP tool '{tool}' on 'docs' (filtered by server tool policy)")
+        })
+        .into();
+    let mut logged = messages.lock().unwrap().clone();
+    logged.retain(|message| message.contains("Skipping MCP tool"));
+    assert_eq!(logged, skipped);
 }
 
 #[tokio::test]

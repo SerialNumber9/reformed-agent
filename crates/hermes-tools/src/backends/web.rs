@@ -1687,6 +1687,27 @@ mod redirect_tests {
         assert!(backend.client.get().is_some());
     }
 
+    #[test]
+    fn simple_extract_client_checks_each_address_it_connects_to() {
+        let test = "simple_extract_client_checks_each_address_it_connects_to";
+        if crate::test_env::run_isolated_test(module_path!(), test) {
+            return;
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "false");
+        for key in crate::backends::vision::PROXY_ENV {
+            std::env::remove_var(key);
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = MockServer::start().await;
+            let uri = format!("http://localhost:{}/", server.address().port());
+            let backend = SimpleExtractBackend::new();
+            let refused = backend.http_client().get(uri).send().await.unwrap_err();
+            let refused = format!("{refused:?}");
+            assert!(refused.contains("BlockedDnsError"), "{refused}");
+            assert!(server.received_requests().await.unwrap().is_empty());
+        });
+    }
+
     #[tokio::test]
     async fn simple_extract_refuses_a_metadata_start_url() {
         let err = SimpleExtractBackend::new()

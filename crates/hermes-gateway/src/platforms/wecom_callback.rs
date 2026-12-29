@@ -34,7 +34,7 @@ const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 const WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS: i64 = 300;
 /// A callback stays fresh for up to twice the skew, so it is remembered for longer than that.
 const DEDUP_TTL_SECS: u64 = 660;
-const WECOM_CALLBACK_MAX_SEEN_ENTRIES: usize = 20_000;
+const WECOM_CALLBACK_MAX_SEEN_ENTRIES: usize = 200_000;
 const WECOM_CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WECOM_CALLBACK_MAX_BODY_BYTES: usize = 64 * 1024;
 const WECOM_CALLBACK_HEADER_BUDGET_BYTES: usize = 8 * 1024;
@@ -680,8 +680,7 @@ fn callback_timestamp_is_fresh(timestamp: &str, now_secs: i64) -> bool {
     let skew_secs = now_secs.abs_diff(ts);
     if skew_secs > WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS as u64 {
         warn!(
-            skew_secs,
-            "Refusing a WeCom callback whose timestamp is more than 5 minutes from this host's clock; check that the clock is right"
+            "Refusing a WeCom callback whose timestamp is {skew_secs} seconds from this host's clock, more than 5 minutes; check that the clock is right"
         );
         return false;
     }
@@ -721,8 +720,12 @@ async fn read_request_into(
         Some(length) if length <= WECOM_CALLBACK_MAX_BODY_BYTES => {
             reader.take(length as u64).read_to_end(buf).await?;
         }
-        // The chunk sizes stay in the body. `<Encrypt>` is found between them.
-        None if chunked => read_lines_until(&mut reader, buf, b"\r\n0\r\n\r\n").await?,
+        // The chunk sizes stay in the body. `<Encrypt>` is found between them. Trailers may
+        // follow the last size, up to a blank line.
+        None if chunked => {
+            read_lines_until(&mut reader, buf, b"\r\n0\r\n").await?;
+            read_lines_until(&mut reader, buf, b"\r\n\r\n").await?;
+        }
         _ => {}
     }
     Ok(())
@@ -856,6 +859,10 @@ async fn handle_callback_request(
                 return Ok(());
             }
             if s.len() >= WECOM_CALLBACK_MAX_SEEN_ENTRIES {
+                warn!(
+                    remembered = s.len(),
+                    "Refusing a WeCom callback: too many arrived in the last 11 minutes"
+                );
                 writer
                     .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
                     .await?;
@@ -1149,6 +1156,7 @@ mod tests {
     #[test]
     fn callback_timestamp_freshness_rejects_stale_future_and_non_numeric() {
         let now = 1_750_000_000;
+        let (logged, _guard) = crate::test_support::capture_logs();
         assert!(callback_timestamp_is_fresh("1750000000", now));
         assert!(callback_timestamp_is_fresh(
             &(now - WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS).to_string(),
@@ -1159,7 +1167,7 @@ mod tests {
             now
         ));
         assert!(!callback_timestamp_is_fresh(
-            &(now - WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS - 1).to_string(),
+            &(now - WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS - 100).to_string(),
             now
         ));
         assert!(!callback_timestamp_is_fresh(
@@ -1168,6 +1176,10 @@ mod tests {
         ));
         assert!(!callback_timestamp_is_fresh("", now));
         assert!(!callback_timestamp_is_fresh("not-a-timestamp", now));
+        let warning = |skew: u32| {
+            format!("Refusing a WeCom callback whose timestamp is {skew} seconds from this host's clock, more than 5 minutes; check that the clock is right")
+        };
+        assert_eq!(*logged.lock().unwrap(), [warning(400), warning(301)]);
 
         // A callback from the edge of the future must be remembered until it is stale.
         let fresh_for = 2 * WECOM_CALLBACK_MAX_TIMESTAMP_SKEW_SECS.unsigned_abs();
@@ -1226,7 +1238,28 @@ mod tests {
                 None,
                 false,
             ),
+            (
+                vec![format!("{chunked}5\r\nhello\r\n0\r\nX-Trace: 1\r\n\r\n")],
+                false,
+                None,
+                false,
+            ),
+            (
+                vec![
+                    format!("{chunked}5\r\nhello\r\n"),
+                    "10\r\n0123456789abcdef\r\n0\r\n\r\n".into(),
+                ],
+                false,
+                None,
+                false,
+            ),
             (vec![format!("{chunked}5\r\nhello\r\n")], false, None, true),
+            (
+                vec![format!("{chunked}5\r\nhello\r\n0\r\n")],
+                false,
+                None,
+                true,
+            ),
             (
                 vec!["POST /wecom/callback".into(), " HTTP/1.1\r\n".into()],
                 true,
@@ -1285,6 +1318,10 @@ mod tests {
         assert_eq!(error.to_string(), "connection reset");
     }
 }
+
+#[cfg(test)]
+#[path = "wecom_callback_request_tests.rs"]
+mod request_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "wecom_callback_coverage_gen.rs"]

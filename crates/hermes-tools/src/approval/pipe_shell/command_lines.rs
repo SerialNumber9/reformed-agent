@@ -48,7 +48,7 @@ use super::{CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
 pub(in crate::approval) use render::git_subcommand_at;
 use render::{dequoted, render};
 pub(in crate::approval) use wrappers::shell_code;
-use wrappers::{first_non_reserved, fish_code, program};
+use wrappers::{first_non_reserved, fish_code, may_name_command, program};
 
 const TOO_DEEP: &str = "shell code nested too deep to check";
 const UNREADABLE: &str = "shell code too nested or ambiguous to check";
@@ -57,8 +57,8 @@ const EXPANDED: &str = "a glob or brace may expand into another command";
 const COMPUTED: &str = "an expansion may name another command";
 const ZSH: &str = "zsh code may run commands in forms too unclear to check";
 
-/// Directories in `/dev/` that hold no disk.
-const DISKLESS_DEV: &[&str] = &["shm/", "tcp/", "udp/", "fd/", "pts/"];
+/// How names in `/dev/` that are not disks start.
+const DISKLESS_DEV: &[&str] = &["shm/", "tcp/", "udp/", "fd/", "pts/", "tty", "serial/"];
 
 /// Whether `raw` starts with an expansion, whose text its value lacks.
 fn starts_with_expansion(raw: &str) -> bool {
@@ -70,7 +70,7 @@ fn starts_with_expansion(raw: &str) -> bool {
 fn may_name_disk(target: &str) -> bool {
     target
         .strip_prefix("/dev/")
-        .is_some_and(|name| !DISKLESS_DEV.iter().any(|dir| name.starts_with(dir)))
+        .is_some_and(|name| !DISKLESS_DEV.iter().any(|start| name.starts_with(start)))
 }
 
 /// One simple command being read in a frame.
@@ -454,7 +454,7 @@ impl Reader<'_> {
         if expands(&words[first..end]) {
             return Err(EXPANDED);
         }
-        if words[first..end].iter().any(|word| word.computed) {
+        if (first..end).any(|at| may_name_command(self.text, words, &commands, at)) {
             self.out.ask.get_or_insert(COMPUTED);
         }
         let dequoted = dequoted(words, result.start);

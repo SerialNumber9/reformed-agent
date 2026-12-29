@@ -249,12 +249,17 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
     ));
     match action {
         "list" => {
-            let conflicts = run_blocking(move || find_conflicts(&path)).await?;
-            Ok(json!({"conflicts":conflicts}).to_string())
+            run_blocking(move || {
+                let guard = HostReadGuard::new();
+                let conflicts = find_conflicts(&guard, &path)?;
+                Ok(guard.with_skipped(json!({"conflicts":conflicts})))
+            })
+            .await
         }
         "read" => {
             let idx = params.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let conflicts = run_blocking(move || find_conflicts(&path)).await?;
+            let conflicts = run_blocking(move || find_conflicts(&HostReadGuard::new(), &path));
+            let conflicts = conflicts.await?;
             conflicts
                 .get(idx)
                 .map(|c| json!(c).to_string())
@@ -267,8 +272,10 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
     }
 }
 
-pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
-    let guard = HostReadGuard::new();
+pub(super) fn find_conflicts(
+    guard: &HostReadGuard,
+    path: &Path,
+) -> Result<Vec<ConflictHunk>, ToolError> {
     guard.check_root(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
@@ -277,11 +284,11 @@ pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError
     };
     let mut out = Vec::new();
     for file in files {
-        if guard.check(&file).is_err() {
-            continue;
-        }
-        let Ok(Some(content)) = read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES)
-        else {
+        let read = guard
+            .check(&file)
+            .and_then(|_| read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES));
+        let Ok(Some(content)) = read else {
+            guard.skip(&file);
             continue;
         };
         out.extend(parse_conflicts(&file, &content, out.len()));
@@ -344,7 +351,7 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
 }
 
 async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, ToolError> {
-    let conflicts = run_blocking(move || find_conflicts(&path)).await?;
+    let conflicts = run_blocking(move || find_conflicts(&HostReadGuard::new(), &path)).await?;
     let idx = params
         .get("index")
         .and_then(Value::as_u64)
@@ -368,7 +375,8 @@ async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, 
         }
     };
     let dry_run = bool_param(params, "dry_run", false);
-    let content = read_edit_text(&conflict.path, "read conflict file")?;
+    let read_path = conflict.path.clone();
+    let content = run_blocking(move || read_edit_text(&read_path, "read conflict file")).await?;
     let expected_hash = sha256_hex(&content);
     let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
     let mut next = String::new();
