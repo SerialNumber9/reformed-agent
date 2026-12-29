@@ -935,6 +935,11 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
             read.lines
                 .iter()
                 .find_map(|line| hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE))
+                .or_else(|| {
+                    read.commands
+                        .iter()
+                        .find_map(|tokens| hardline_tokens_reason(tokens))
+                })
         })
     })
 }
@@ -1012,6 +1017,11 @@ fn dangerous_command_findings(command: &str) -> Vec<DangerousCommandFinding> {
         }
         if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(&text) {
             add(target.as_str(), desc);
+        }
+    }
+    for tokens in &read.commands {
+        if let Some((key, desc)) = dangerous_tokens_finding(tokens, true) {
+            add(key, desc);
         }
     }
     if let Some(reason) = read.ask {
@@ -1574,10 +1584,8 @@ impl ApprovalManager {
         if hardline_reason(command, sudo_password_configured).is_some() {
             return ApprovalDecision::Denied;
         }
-        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
-            if re.is_match(command) {
-                return ApprovalDecision::Denied;
-            }
+        if self.matches_denied_patterns(command) {
+            return ApprovalDecision::Denied;
         }
         if authority_guards::detect_windows_dangerous_command(command).is_some() {
             return ApprovalDecision::RequiresConfirmation;
@@ -1585,21 +1593,52 @@ impl ApprovalManager {
         self.evaluate_confirmation_patterns(command)
     }
 
+    fn matches_denied_patterns(&self, command: &str) -> bool {
+        let read = pipe_shell::command_lines::command_lines(command).ok();
+        if read.as_ref().is_some_and(|read| {
+            read.commands
+                .iter()
+                .any(|tokens| denied_tokens_match(tokens))
+        }) {
+            return true;
+        }
+        let lines = read.map(|read| read.lines).unwrap_or_default();
+        std::iter::once(command)
+            .chain(lines.iter().map(String::as_str))
+            .any(|text| {
+                DENIED_PATTERNS
+                    .iter()
+                    .chain(self.denied_patterns.iter())
+                    .any(|re| re.is_match(text))
+            })
+    }
+
     fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
-        let normalized = collapse_command(command);
-        if delete_without_where(&normalized)
-            || pipe_shell::pipes_remote_content_to_shell(command)
+        let read = pipe_shell::command_lines::command_lines(command).ok();
+        if pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
-                read.ask.is_some() || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
+            || read.as_ref().is_some_and(|read| {
+                read.ask.is_some()
+                    || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
+                    || read
+                        .commands
+                        .iter()
+                        .any(|tokens| dangerous_tokens_finding(tokens, false).is_some())
             })
         {
             return ApprovalDecision::RequiresConfirmation;
         }
-        for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
-            if re.is_match(&normalized) {
+        let extra_lines = read.map(|read| read.lines).unwrap_or_default();
+        for text in std::iter::once(command).chain(extra_lines.iter().map(String::as_str)) {
+            let normalized = collapse_command(text);
+            if delete_without_where(&normalized) {
                 return ApprovalDecision::RequiresConfirmation;
+            }
+            for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
+                if re.is_match(&normalized) {
+                    return ApprovalDecision::RequiresConfirmation;
+                }
             }
         }
         ApprovalDecision::Approved
@@ -1646,11 +1685,9 @@ impl ApprovalManager {
             return ApprovalDecision::Denied;
         }
 
-        // Check denied patterns first (built-in then custom)
-        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
-            if re.is_match(command) {
-                return ApprovalDecision::Denied;
-            }
+        // Check denied patterns first (built-in then custom), on both raw and shell-unwrapped lines.
+        if self.matches_denied_patterns(command) {
+            return ApprovalDecision::Denied;
         }
 
         let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);

@@ -32,6 +32,43 @@ fn is_non_read_http_method(m: &str) -> bool {
     )
 }
 
+fn package_publish_subcommand<'a>(exe: &str, lower: &'a [String]) -> Option<&'a str> {
+    let mut i = 1;
+    while i < lower.len() {
+        let tok = lower[i].as_str();
+        if tok == "--" {
+            return lower.get(i + 1).map(String::as_str);
+        }
+        if exe == "cargo" && tok.starts_with('+') {
+            i += 1;
+            continue;
+        }
+        let takes_value = match exe {
+            "cargo" => matches!(
+                tok,
+                "-c" | "--config" | "-z" | "--color" | "--manifest-path"
+            ),
+            "npm" => matches!(
+                tok,
+                "--prefix" | "-c" | "--userconfig" | "--workspace" | "-w"
+            ),
+            "pnpm" => matches!(tok, "-c" | "--dir" | "--filter" | "-f"),
+            "yarn" => matches!(tok, "--cwd" | "--use-yarnrc"),
+            _ => false,
+        };
+        if takes_value {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(tok);
+    }
+    None
+}
+
 pub(super) fn classify_ship_code_tokens(
     tokens: &[String],
 ) -> Option<(TargetDescriptor, &'static str)> {
@@ -104,7 +141,7 @@ pub(super) fn classify_ship_code_tokens(
         exe.as_str(),
         "cargo" | "npm" | "pnpm" | "yarn" | "twine" | "gem"
     ) && matches!(
-        lower.get(1).map(String::as_str),
+        package_publish_subcommand(exe.as_str(), &lower),
         Some("publish" | "upload" | "push")
     ) {
         return Some((
@@ -245,8 +282,11 @@ pub(super) fn classify_windows_floor_tokens(
         let has_recursive = lower.iter().skip(1).any(|t| {
             matches!(
                 t.as_str(),
-                "/s" | "-s" | "-r" | "-rf" | "-fr" | "-recurse" | "/f"
-            ) || (t.starts_with('-') && t.contains('r') && t.len() <= 4)
+                "/s" | "-s" | "-r" | "-rf" | "-fr" | "--recursive" | "/f"
+            ) || t
+                .strip_prefix('-')
+                .is_some_and(|flag| !flag.is_empty() && "recurse".starts_with(flag))
+                || (t.starts_with('-') && !t.starts_with("--") && t.contains('r') && t.len() <= 4)
         });
         let has_root = lower.iter().skip(1).any(|t| is_windows_root_target(t));
         if has_recursive && has_root {
@@ -258,10 +298,12 @@ pub(super) fn classify_windows_floor_tokens(
     }
     if matches!(exe.as_str(), "stop-computer" | "restart-computer")
         || (exe == "shutdown"
-            && lower
-                .iter()
-                .skip(1)
-                .any(|t| matches!(t.as_str(), "/s" | "/r" | "-s" | "-r")))
+            && lower.iter().skip(1).any(|t| {
+                matches!(
+                    t.as_str(),
+                    "/s" | "/r" | "/p" | "/g" | "-s" | "-r" | "-p" | "-g"
+                )
+            }))
     {
         return Some((
             TargetDescriptor::WinFloorSystemShutdown,
@@ -270,10 +312,10 @@ pub(super) fn classify_windows_floor_tokens(
     }
     if matches!(exe.as_str(), "powershell" | "pwsh")
         && lower.iter().skip(1).any(|t| {
-            matches!(
-                t.as_str(),
-                "-e" | "-ec" | "-enc" | "-encodedcommand" | "/e" | "/ec" | "/enc"
-            )
+            let stripped = t.strip_prefix('-').or_else(|| t.strip_prefix('/'));
+            stripped.is_some_and(|flag| {
+                flag == "ec" || (!flag.is_empty() && "encodedcommand".starts_with(flag))
+            })
         })
     {
         return Some((

@@ -50,9 +50,95 @@ const EXPANDED: &str = "a glob or brace may expand into another command";
 const COMPUTED: &str = "an expansion may name another command";
 const ZSH: &str = "zsh code may run commands in forms too unclear to check";
 
-/// The word as the shell passes it when it is a command or option word of
-/// plain characters, a command without its directory; else as written.
-fn render<'a>(text: &'a str, word: &'a Word, command: bool) -> &'a str {
+/// How positional arguments of a simple command should be rendered.
+#[derive(Clone, Copy)]
+enum ArgRender {
+    /// Only command names and `-` options lose their quotes (default, keeps data quoted).
+    OptionsOnly,
+    /// Additionally dequote the plain non-computed word at this exact index (e.g., `git` subcommand).
+    WordAt(usize),
+    /// Additionally dequote plain non-computed positional words for guarded destructive commands.
+    PlainArgs,
+}
+
+fn dequote_arg_mode(words: &[&Word], start: Option<usize>) -> ArgRender {
+    let Some(at) = start else {
+        return ArgRender::OptionsOnly;
+    };
+    let word = words[at];
+    if word.computed || word.value.is_empty() {
+        return ArgRender::OptionsOnly;
+    }
+    let base = word
+        .value
+        .rsplit_once('/')
+        .map_or(word.value.as_str(), |(_, name)| name)
+        .to_ascii_lowercase();
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".com"))
+        .unwrap_or(base.as_str());
+    if stem == "git" {
+        let mut i = at + 1;
+        while i < words.len() {
+            let tok = words[i].value.as_str();
+            if matches!(
+                tok,
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+            ) {
+                i += 2;
+                continue;
+            }
+            if tok.starts_with('-') {
+                i += 1;
+                continue;
+            }
+            return ArgRender::WordAt(i);
+        }
+        return ArgRender::OptionsOnly;
+    }
+    if matches!(
+        stem,
+        "rm" | "dd"
+            | "systemctl"
+            | "init"
+            | "telinit"
+            | "shutdown"
+            | "reboot"
+            | "halt"
+            | "poweroff"
+            | "chmod"
+            | "docker"
+            | "apt"
+            | "apt-get"
+            | "yum"
+            | "dnf"
+            | "pacman"
+            | "brew"
+            | "cp"
+            | "mv"
+            | "install"
+            | "sed"
+            | "tee"
+            | "kill"
+            | "killall"
+            | "crontab"
+            | "iptables"
+            | "ifconfig"
+            | "shred"
+            | "wipefs"
+            | "format"
+    ) || stem.starts_with("mkfs")
+    {
+        return ArgRender::PlainArgs;
+    }
+    ArgRender::OptionsOnly
+}
+
+/// The word as the shell passes it when it is a command, option word, or guarded
+/// command's positional argument of plain characters, a command without its
+/// directory; else as written.
+fn render<'a>(text: &'a str, word: &'a Word, command: bool, dequote_arg: bool) -> &'a str {
     let plain = !word.computed
         && !word.value.is_empty()
         && word
@@ -64,7 +150,7 @@ fn render<'a>(text: &'a str, word: &'a Word, command: bool) -> &'a str {
             .value
             .rsplit_once('/')
             .map_or(word.value.as_str(), |(_, name)| name),
-        (true, false) if word.value.starts_with('-') => &word.value,
+        (true, false) if word.value.starts_with('-') || dequote_arg => &word.value,
         _ => &text[word.start..word.end],
     }
 }
@@ -179,6 +265,7 @@ fn starts_keyword(words: &[&Word], keyword: &str) -> bool {
 #[derive(Debug, Default)]
 pub(in crate::approval) struct Lines {
     pub lines: Vec<String>,
+    pub commands: Vec<Vec<String>>,
     pub ask: Option<&'static str>,
 }
 
@@ -375,15 +462,39 @@ impl Reader<'_> {
         if words[first..end].iter().any(|word| word.computed) {
             self.out.ask.get_or_insert(COMPUTED);
         }
+        let arg_mode = dequote_arg_mode(words, result.start);
         let line = |from: usize| {
             words[from..]
                 .iter()
                 .zip(from..)
-                .map(|(word, at)| render(self.text, word, commands.contains(&at)))
+                .map(|(word, at)| {
+                    let is_cmd = commands.contains(&at);
+                    let dequote_arg = match arg_mode {
+                        ArgRender::OptionsOnly => false,
+                        ArgRender::WordAt(target) => at == target,
+                        ArgRender::PlainArgs => result.start.is_some_and(|start| at > start),
+                    };
+                    render(self.text, word, is_cmd, dequote_arg)
+                })
                 .collect::<Vec<_>>()
                 .join(" ")
         };
         self.out.lines.push(line(0));
+        if let Some(at) = result.start {
+            let cmd_tokens: Vec<String> = words[at..]
+                .iter()
+                .map(|word| {
+                    if word.computed {
+                        self.text[word.start..word.end].to_string()
+                    } else {
+                        word.value.clone()
+                    }
+                })
+                .collect();
+            if !cmd_tokens.is_empty() {
+                self.out.commands.push(cmd_tokens);
+            }
+        }
         for code in &result.carrier {
             self.read_carrier(code, false)?;
         }

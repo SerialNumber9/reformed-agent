@@ -73,6 +73,12 @@ fn parse_script_pipelines(script: &str) -> Result<Vec<Vec<Vec<String>>>, &'stati
 
     while let Some(c) = chars.next() {
         match quote {
+            Some('"') if c == '\\' && matches!(chars.peek(), Some('"' | '\\')) => {
+                if let Some(escaped) = chars.next() {
+                    cur_tok.push(escaped);
+                    in_token = true;
+                }
+            }
             Some(q) if c == q => {
                 quote = None;
                 in_token = true;
@@ -228,7 +234,20 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
                 || t == "-ec"
                 || (t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
         }) {
-            if let Some(inner) = slice.get(pos + 1) {
+            let mut next_idx = pos + 1;
+            while next_idx < slice.len() {
+                let tok = slice[next_idx].as_str();
+                if tok == "--" {
+                    next_idx += 1;
+                    break;
+                }
+                if tok.starts_with('-') && tok.len() > 1 {
+                    next_idx += 1;
+                    continue;
+                }
+                break;
+            }
+            if let Some(inner) = slice.get(next_idx) {
                 collect_command_tree(inner, depth + 1, tree);
             } else {
                 tree.uncertain = true;
@@ -252,7 +271,8 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
         if let Some(pos) = slice.iter().position(|t| {
             let l = t.to_ascii_lowercase();
-            matches!(l.as_str(), "-c" | "-command" | "/c" | "/command")
+            let stripped = l.strip_prefix('-').or_else(|| l.strip_prefix('/'));
+            stripped.is_some_and(|flag| !flag.is_empty() && "command".starts_with(flag))
         }) {
             if pos + 1 == slice.len() {
                 tree.uncertain = true;
@@ -263,7 +283,8 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
             }
         } else if slice.iter().skip(1).any(|t| {
             let l = t.to_ascii_lowercase();
-            matches!(l.as_str(), "-f" | "-file" | "/f" | "/file")
+            let stripped = l.strip_prefix('-').or_else(|| l.strip_prefix('/'));
+            stripped.is_some_and(|flag| !flag.is_empty() && "file".starts_with(flag))
         }) {
             tree.uncertain = true;
         }
@@ -289,6 +310,17 @@ fn collect_command_tree(command: &str, depth: usize, tree: &mut ParsedCommandTre
     }
 }
 
+/// Also inspects POSIX-unwrapped simple commands (handling unquoted escapes,
+/// command substitutions `$(...)`, backticks, subshells `(...)`, brace groups
+/// `{ ...; }`, and `bash -c -- ...`) without breaking Windows backslash paths.
+fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) {
+    if let Ok(read) = super::pipe_shell::command_lines::command_lines(command) {
+        for tokens in read.commands {
+            process_tokens(&tokens, 0, tree);
+        }
+    }
+}
+
 /// Detects ship-code commands across token-preserving wrappers and statements.
 /// Fails closed on unclosed quotes, unsupported wrapper flags, or exceeded depth.
 pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
@@ -298,6 +330,7 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
         uncertain: false,
     };
     collect_command_tree(command, 0, &mut tree);
+    collect_posix_commands(command, &mut tree);
     if let Some(hit) = tree
         .invocations
         .iter()
@@ -323,6 +356,7 @@ pub fn detect_windows_dangerous_command(command: &str) -> Option<(TargetDescript
         uncertain: false,
     };
     collect_command_tree(command, 0, &mut tree);
+    collect_posix_commands(command, &mut tree);
     for pipeline in &tree.pipelines {
         if let Some(hit) = classify_pipeline_fetch_then_run(pipeline) {
             return Some(hit);

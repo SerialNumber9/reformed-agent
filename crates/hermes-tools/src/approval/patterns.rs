@@ -100,6 +100,274 @@ static BLOCK_DEVICE_PATH: &str = concat!(
     r"(?:nvme\d+n\d+|mmcblk\d+)(?:p\d+)?)\b",
 );
 
+static BLOCK_DEVICE_EXACT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^{BLOCK_DEVICE_PATH}$")).unwrap());
+
+fn token_base_command(raw: &str) -> String {
+    let base = raw.rsplit('/').next().unwrap_or(raw).to_ascii_lowercase();
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".com"))
+        .unwrap_or(&base)
+        .to_string()
+}
+
+fn is_rm_protected_target(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.eq_ignore_ascii_case("$HOME")
+        || trimmed.eq_ignore_ascii_case("${HOME}")
+        || matches!(trimmed, "~" | "~/" | "~/*" | "~*")
+    {
+        return true;
+    }
+    let mut collapsed = String::with_capacity(trimmed.len());
+    let mut prev_slash = false;
+    for ch in trimmed.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let normalized = if collapsed.len() > 1 {
+        collapsed.trim_end_matches('/')
+    } else {
+        collapsed.as_str()
+    };
+    matches!(
+        normalized,
+        "/" | "/*"
+            | "/."
+            | "/home"
+            | "/home/*"
+            | "/etc"
+            | "/etc/*"
+            | "/usr"
+            | "/usr/*"
+            | "/var"
+            | "/var/*"
+            | "/boot"
+            | "/boot/*"
+            | "/bin"
+            | "/bin/*"
+    )
+}
+
+fn parse_rm_tokens(tokens: &[String]) -> (bool, bool, bool, Vec<&str>) {
+    let mut has_r = false;
+    let mut has_f = false;
+    let mut has_no_preserve_root = false;
+    let mut after_dd = false;
+    let mut targets = Vec::new();
+    for tok in tokens.iter().skip(1) {
+        if !after_dd && tok == "--" {
+            after_dd = true;
+            continue;
+        }
+        if !after_dd && tok.starts_with("--") {
+            if tok.eq_ignore_ascii_case("--recursive") {
+                has_r = true;
+            } else if tok.eq_ignore_ascii_case("--force") {
+                has_f = true;
+            } else if tok.eq_ignore_ascii_case("--no-preserve-root") {
+                has_no_preserve_root = true;
+            }
+            continue;
+        }
+        if !after_dd
+            && tok.starts_with('-')
+            && tok.len() > 1
+            && tok[1..].bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            if tok[1..].bytes().any(|b| matches!(b, b'r' | b'R')) {
+                has_r = true;
+            }
+            if tok[1..].bytes().any(|b| matches!(b, b'f' | b'F')) {
+                has_f = true;
+            }
+            continue;
+        }
+        targets.push(tok.as_str());
+    }
+    (has_r, has_f, has_no_preserve_root, targets)
+}
+
+fn is_kill_force_signal(sig: &str) -> bool {
+    sig.eq_ignore_ascii_case("9")
+        || sig.eq_ignore_ascii_case("KILL")
+        || sig.eq_ignore_ascii_case("SIGKILL")
+}
+
+fn parse_kill_tokens(tokens: &[String]) -> (bool, bool) {
+    let mut force = false;
+    let mut targets_all = false;
+    let mut after_dd = false;
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if !after_dd && tok == "--" {
+            after_dd = true;
+            i += 1;
+            continue;
+        }
+        if !after_dd && (tok == "-s" || tok == "-n" || tok == "--signal") {
+            if let Some(sig) = tokens.get(i + 1) {
+                if is_kill_force_signal(sig) {
+                    force = true;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if !after_dd {
+            if let Some(sig) = tok
+                .strip_prefix("--signal=")
+                .or_else(|| tok.strip_prefix("-s"))
+                .filter(|s| !s.is_empty())
+            {
+                if is_kill_force_signal(sig) {
+                    force = true;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(sig) = tok.strip_prefix('-') {
+                if is_kill_force_signal(sig) {
+                    force = true;
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if tok == "-1" {
+            targets_all = true;
+        }
+        i += 1;
+    }
+    (force, targets_all)
+}
+
+pub(super) fn hardline_tokens_reason(tokens: &[String]) -> Option<&'static str> {
+    let exe = token_base_command(tokens.first()?);
+    if exe == "rm" {
+        let (has_r, has_f, _, targets) = parse_rm_tokens(tokens);
+        if has_r && has_f && targets.iter().any(|t| is_rm_protected_target(t)) {
+            return Some("unrecoverable recursive delete of a protected path");
+        }
+    } else if exe == "mkfs" || exe.starts_with("mkfs.") {
+        if tokens
+            .iter()
+            .skip(1)
+            .any(|tok| BLOCK_DEVICE_EXACT.is_match(tok))
+        {
+            return Some("filesystem creation on a block device");
+        }
+    } else if exe == "kill" {
+        let (_, targets_all) = parse_kill_tokens(tokens);
+        if targets_all {
+            return Some("system-wide kill");
+        }
+    }
+    None
+}
+
+pub(super) fn denied_tokens_match(tokens: &[String]) -> bool {
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    if token_base_command(first) == "rm" {
+        let (_, _, has_no_preserve_root, _) = parse_rm_tokens(tokens);
+        if has_no_preserve_root {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn dangerous_tokens_finding(
+    tokens: &[String],
+    include_broad_chmod: bool,
+) -> Option<(&'static str, &'static str)> {
+    let exe = token_base_command(tokens.first()?);
+    match exe.as_str() {
+        "rm" => {
+            let (has_r, _, _, _) = parse_rm_tokens(tokens);
+            if has_r {
+                return Some(("recursive delete", "recursive delete"));
+            }
+        }
+        "kill" => {
+            let (force, _) = parse_kill_tokens(tokens);
+            if force {
+                return Some(("force kill processes", "force kill processes"));
+            }
+        }
+        "git" => {
+            let mut i = 1;
+            while i < tokens.len() {
+                let tok = tokens[i].as_str();
+                if matches!(
+                    tok,
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if tok.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                let sub = tok.to_ascii_lowercase();
+                let rest = &tokens[i + 1..];
+                if sub == "reset" && rest.iter().any(|t| t == "--hard") {
+                    return Some((
+                        "git reset --hard (destroys uncommitted changes)",
+                        "git reset --hard (destroys uncommitted changes)",
+                    ));
+                }
+                if sub == "push" && rest.iter().any(|t| t == "-f" || t == "--force") {
+                    return Some((
+                        "git force push (rewrites remote history)",
+                        "git force push (rewrites remote history)",
+                    ));
+                }
+                if sub == "clean"
+                    && rest.iter().any(|t| {
+                        t == "--force"
+                            || (t.starts_with('-') && !t.starts_with("--") && t.contains('f'))
+                    })
+                {
+                    return Some((
+                        "git clean with force (deletes untracked files)",
+                        "git clean with force (deletes untracked files)",
+                    ));
+                }
+                break;
+            }
+        }
+        "chmod" => {
+            let risky = tokens.iter().skip(1).any(|t| {
+                let l = t.to_ascii_lowercase();
+                l == "777"
+                    || (include_broad_chmod
+                        && (l == "666"
+                            || ((l.starts_with("o+") || l.starts_with("a+")) && l.contains('w'))))
+            });
+            if risky {
+                return Some((
+                    "world/other-writable permissions",
+                    "world/other-writable permissions",
+                ));
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
 static HARDLINE_MKFS_BLOCK_DEVICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)\bmkfs(?:\.[A-Za-z0-9_+-]+)?\s+{BLOCK_DEVICE_PATH}"
