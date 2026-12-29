@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
+use crate::backends::computer_use::command_available;
 use crate::backends::delegation::read_bounded_response_bytes;
 use crate::backends::vision::PROXY_ENV;
 use crate::backends::web::get_with_checked_redirects;
@@ -1089,7 +1090,7 @@ async fn debug_probe(params: Value) -> Result<String, ToolError> {
         .and_then(Value::as_str)
         .unwrap_or("probe_adapters");
     match action {
-        "probe_adapters" => Ok(json!({"adapters": probe_debug_adapters().await}).to_string()),
+        "probe_adapters" => Ok(json!({"adapters": probe_debug_adapters()}).to_string()),
         "initialize_packet" => Ok(json!({"packet": dap_initialize_packet()}).to_string()),
         "connect_initialize" => connect_dap_initialize(&params).await,
         "launch_plan" => Ok(json!({
@@ -1105,7 +1106,7 @@ async fn debug_probe(params: Value) -> Result<String, ToolError> {
     }
 }
 
-async fn probe_debug_adapters() -> Vec<Value> {
+fn probe_debug_adapters() -> Vec<Value> {
     let mut out = Vec::new();
     for (adapter, bin) in [
         ("lldb", "lldb"),
@@ -1114,19 +1115,9 @@ async fn probe_debug_adapters() -> Vec<Value> {
         ("node", "node"),
         ("debugpy", "python3"),
     ] {
-        out.push(json!({"adapter":adapter,"binary":bin,"available":command_available(bin).await}));
+        out.push(json!({"adapter":adapter,"binary":bin,"available":command_available(bin)}));
     }
     out
-}
-
-async fn command_available(bin: &str) -> bool {
-    tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {} >/dev/null 2>&1", shell_quote(bin)))
-        .output()
-        .await
-        .map(|out| out.status.success())
-        .unwrap_or(false)
 }
 
 fn dap_initialize_packet() -> String {
@@ -1757,7 +1748,7 @@ async fn run_js_kernel(
     code: &str,
     timeout: u64,
 ) -> Result<String, ToolError> {
-    if !command_available("node").await {
+    if !command_available("node") {
         return Err(ToolError::ExecutionFailed(
             "node is required for javascript eval_kernel sessions".into(),
         ));
@@ -2332,10 +2323,6 @@ fn safe_id(id: &str) -> String {
             }
         })
         .collect()
-}
-
-fn shell_quote(input: &str) -> String {
-    format!("'{}'", input.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

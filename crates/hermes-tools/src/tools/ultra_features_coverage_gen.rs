@@ -1269,7 +1269,7 @@ async fn eval_kernel_javascript_runs_or_reports_missing_node() {
         &state,
     )
     .await;
-    if command_available("node").await {
+    if command_available("node") {
         let out = parse(&result.unwrap());
         let inner = parse(out["output"].as_str().unwrap());
         assert_eq!(inner["exit_code"], 0);
@@ -1433,7 +1433,6 @@ fn small_helpers_behave() {
     assert!(!looks_like_identifier(""));
     assert!(looks_like_identifier("_a1"));
     assert!(!looks_like_identifier("1a"));
-    assert_eq!(shell_quote("it's"), "'it'\\''s'");
     assert_eq!(normalize_ws("  a \n b  "), "a b");
     assert_eq!(paginate_lines("a\nb", None, None), "a\nb");
     assert_eq!(paginate_lines("a\nb\nc", Some(2), None), "b\nc");

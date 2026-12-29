@@ -5,6 +5,22 @@ use super::*;
 
 use crate::test_env::{run_isolated_test, with_env};
 
+#[test]
+fn installed_debug_adapters_are_found_when_path_has_no_shell() {
+    let programs = tempfile::tempdir().unwrap();
+    let name = format!("lldb{}", std::env::consts::EXE_SUFFIX);
+    fs::write(programs.path().join(name), "").unwrap();
+
+    let adapters = with_env(&[("PATH", Some(programs.path()))], probe_debug_adapters);
+
+    let found: Vec<_> = adapters
+        .iter()
+        .filter(|adapter| adapter["available"] == true)
+        .map(|adapter| adapter["adapter"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["lldb"]);
+}
+
 /// Drives one edit family at `path` (a relative path) to change `Thing`.
 #[cfg(unix)]
 async fn edit_with(
