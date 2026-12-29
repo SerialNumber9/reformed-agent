@@ -1659,19 +1659,28 @@ async fn run_profile(
             }
 
             // `profile use` writes these over the settings in use, so they start as those settings.
-            let current = load_config(cli.config_dir.as_deref())
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-            let in_use = |value: Option<String>, fallback: &str| {
-                value.filter(|v| !v.trim().is_empty()).unwrap_or(fallback.into())
-            };
-            for (key, value) in [
-                ("model", in_use(current.model, "openai:gpt-5.5").into()),
-                ("personality", in_use(current.personality, "default").into()),
-                ("max_turns", serde_yaml::Value::from(current.max_turns)),
-            ] {
-                out_map
-                    .entry(serde_yaml::Value::String(key.to_string()))
-                    .or_insert(value);
+            // A clone that has all 3 does not need the settings in use, which may not load.
+            if ["model", "personality", "max_turns"]
+                .iter()
+                .any(|key| !out_map.contains_key(*key))
+            {
+                let mut current = load_config(cli.config_dir.as_deref())
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
+                hermes_cli::app::apply_cli_runtime_overrides(&mut current, &cli);
+                let in_use = |value: Option<String>, fallback: &str| {
+                    value
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or(fallback.into())
+                };
+                for (key, value) in [
+                    ("model", in_use(current.model, "openai:gpt-5.5").into()),
+                    ("personality", in_use(current.personality, "default").into()),
+                    ("max_turns", serde_yaml::Value::from(current.max_turns)),
+                ] {
+                    out_map
+                        .entry(serde_yaml::Value::String(key.to_string()))
+                        .or_insert(value);
+                }
             }
 
             save_profile_yaml(&profile_path, &serde_yaml::Value::Mapping(out_map))?;
