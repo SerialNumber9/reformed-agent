@@ -77,14 +77,8 @@ pub fn save_token(token: &str, username: &str) -> Result<(), AgentError> {
     };
     let json = serde_json::to_string_pretty(&data)
         .map_err(|e| AgentError::Config(format!("JSON serialize: {e}")))?;
-    std::fs::write(&path, &json)
+    hermes_config::atomic_write_owner_only(&path, json.as_bytes())
         .map_err(|e| AgentError::Io(format!("Failed to write {}: {e}", path.display())))?;
-    // Restrict permissions on Unix
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
     Ok(())
 }
 
@@ -353,6 +347,11 @@ pub async fn setup(model: Option<&str>, open_browser: bool) -> Result<bool, Agen
 
 /// Write Lumio credentials into hermes config.
 fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
+    if token.contains(['\r', '\n', '\0']) {
+        return Err(AgentError::Config(
+            "Lumio token must not contain control or newline characters".to_string(),
+        ));
+    }
     // Save to .env file
     let env_path = hermes_config::paths::hermes_home().join(".env");
     let mut env_content = std::fs::read_to_string(&env_path).unwrap_or_default();
@@ -375,7 +374,7 @@ fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
         }
         env_content.push_str(&format!("LUMIO_API_KEY={token}\n"));
     }
-    std::fs::write(&env_path, &env_content)
+    hermes_config::atomic_write_owner_only(&env_path, env_content.as_bytes())
         .map_err(|e| AgentError::Io(format!("Failed to write .env: {e}")))?;
 
     // Update config.yaml
@@ -401,7 +400,7 @@ fn configure_provider(token: &str, model: &str) -> Result<(), AgentError> {
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    std::fs::write(&config_path, &config_content)
+    hermes_config::atomic_write_bytes_no_follow(&config_path, config_content.as_bytes(), None)
         .map_err(|e| AgentError::Io(format!("Failed to write config: {e}")))?;
 
     Ok(())
@@ -783,6 +782,42 @@ mod tests {
             rx_err.await.unwrap().error.as_deref(),
             Some("Authorization failed, please retry")
         );
+    }
+
+    #[test]
+    fn configure_provider_rejects_newline_injection_and_writes_owner_only_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HERMES_HOME");
+        std::env::set_var("HERMES_HOME", dir.path());
+
+        let err = configure_provider("good\nEVIL_VAR=1", "model-x").unwrap_err();
+        assert!(err.to_string().contains("control or newline"), "{err}");
+
+        save_token("tok-secret", "alice").unwrap();
+        configure_provider("tok-secret", "model-x").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let token_mode = std::fs::metadata(dir.path().join("lumio.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let env_mode = std::fs::metadata(dir.path().join(".env"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(token_mode, 0o600, "lumio.json must be 0600");
+            assert_eq!(env_mode, 0o600, ".env must be 0600");
+        }
+
+        if let Some(prev) = prev {
+            std::env::set_var("HERMES_HOME", prev);
+        } else {
+            std::env::remove_var("HERMES_HOME");
+        }
     }
 }
 
