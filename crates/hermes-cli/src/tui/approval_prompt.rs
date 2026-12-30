@@ -35,6 +35,22 @@ const REST: Duration = Duration::from_millis(500);
 /// the keyboard must then rest again.
 const KEY_GAP: Duration = Duration::from_millis(100);
 
+/// When a list that has just opened may take Enter.
+pub(crate) fn list_usable_from() -> Instant {
+    Instant::now() + REST
+}
+
+/// Whether an Enter was meant for the command that opened a list, which nobody has read yet.
+/// The pause then starts again, as the key may be held.
+pub(crate) fn enter_is_early(usable_from: &mut Option<Instant>) -> bool {
+    let early =
+        usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some());
+    if early {
+        *usable_from = Some(list_usable_from());
+    }
+    early
+}
+
 const MAX_COLS: u16 = 100;
 const MIN_COLS: u16 = 48;
 const MIN_ROWS: u16 = 12;
@@ -106,7 +122,8 @@ impl ApprovalPrompts {
     /// Makes Enter and Esc wait after a command put text in the composer. Typing starts the rest
     /// again, so that an Enter meant for the command or for new text does not send what came back.
     pub(super) fn composer_filled(&mut self, now: Instant) {
-        self.resting_from = Some(now);
+        // `now` can be when a key was read, which must not end a later rest sooner.
+        self.resting_from = self.resting_from.max(Some(now));
         self.typing_restarts_rest = true;
     }
 
@@ -249,7 +266,10 @@ pub(super) fn intercept(
             if key.code == KeyCode::Esc || is_submit_shortcut(key, &state.input));
         let counts = must_rest
             || state.approvals.typing_restarts_rest
-                && matches!(event, TerminalEvent::Key(_) | TerminalEvent::Paste(_));
+                && matches!(
+                    event,
+                    TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Typed(_)
+                );
         let rested = !counts || state.approvals.keys_rested(read_at);
         return (!must_rest || rested).then_some(event);
     }
@@ -263,13 +283,23 @@ pub(super) fn intercept(
             state.approvals.on_key(key, read_at);
             None
         }
+        // Each character counts as the key that typed it.
+        TerminalEvent::Typed(text) => {
+            for ch in text.chars() {
+                let key = KeyEvent::from(KeyCode::Char(ch));
+                state.approvals.on_key(key, read_at);
+            }
+            None
+        }
+        // A paste counts as a key that answers nothing.
         TerminalEvent::Paste(_) => {
+            state.approvals.on_key(KeyCode::Null.into(), read_at);
             state.status_message = PASTE_IGNORED.to_string();
             None
         }
-        TerminalEvent::Shutdown => {
+        TerminalEvent::Interrupt | TerminalEvent::Shutdown => {
             state.approvals.queue.clear();
-            Some(TerminalEvent::Shutdown)
+            Some(event)
         }
         other => Some(other),
     }

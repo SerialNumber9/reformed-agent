@@ -104,9 +104,11 @@ async fn interrupt_app(replies: Vec<wiremock::ResponseTemplate>) -> (App, wiremo
         ),
     )
     .unwrap();
-    let app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
+    let mut app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
         .await
         .unwrap();
+    let (events, _) = mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(events)));
     (app, server)
 }
 
@@ -164,6 +166,21 @@ async fn complete_direct_turn(app: &mut App, state: &mut TuiState, prompt: &str)
     }
     assert!(!state.processing);
     conversation(app).pop().unwrap().1
+}
+
+#[tokio::test]
+async fn each_ctrl_c_interrupts_until_the_wait_for_one_fails() {
+    let waits = std::cell::Cell::new(0);
+    let interrupts = std::cell::Cell::new(0);
+    let ctrl_c = async || {
+        waits.set(waits.get() + 1);
+        match waits.get() {
+            1 | 2 => Ok(()),
+            _ => Err(std::io::Error::other("signal unavailable")),
+        }
+    };
+    wait_for_ctrl_c(ctrl_c, || interrupts.set(interrupts.get() + 1)).await;
+    assert_eq!((waits.get(), interrupts.get()), (3, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]

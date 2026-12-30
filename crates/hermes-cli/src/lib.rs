@@ -43,6 +43,7 @@ pub mod policy_cli;
 pub mod profiles;
 pub mod providers;
 pub mod runtime_tool_wiring;
+pub mod secret_input;
 pub mod setup_key_check;
 pub mod skin_engine;
 pub(crate) mod source_tree;
@@ -59,6 +60,7 @@ pub mod update;
 pub mod webapp_launcher;
 pub mod webhook_delivery;
 
+mod input_history;
 #[cfg(test)]
 mod isolated_test_profile;
 #[cfg(test)]

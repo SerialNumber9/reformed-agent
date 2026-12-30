@@ -266,6 +266,70 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
 }
 
 #[tokio::test]
+async fn native_tui_gives_the_prompt_editor_the_terminal_and_takes_it_back() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let editor = sandbox.path().join("editor.sh");
+    std::fs::write(
+        &editor,
+        "echo editor-ready >/dev/tty\nread -r line </dev/tty\nprintf %s \"$line\" >\"$1\"\n",
+    )
+    .unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("VISUAL", format!("/bin/sh {}", editor.display()));
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    let started = read_until(&mut terminal, b"\x1b[?1049h").await;
+    // The Kitty keyboard protocol breaks Ctrl shortcuts on some keyboard layouts.
+    assert!(!started.windows(5).any(|bytes| bytes == b"\x1b[>1u"));
+    terminal
+        .write_all(b"\x1b[200~/prompt draft\x1b[201~\r")
+        .unwrap();
+    let handed_over = read_until(&mut terminal, b"editor-ready").await;
+    assert!(handed_over.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+
+    // Ctrl+C stops the editor only. The chat stays open with the message.
+    terminal.write_all(b"\x03").unwrap();
+    let taken_back = read_until(&mut terminal, b"Could").await;
+    assert!(taken_back.windows(8).any(|bytes| bytes == b"\x1b[?1049h"));
+    let (reopened, _) = read_for(&mut terminal, b"editor-ready", Duration::from_secs(1)).await;
+    assert!(!reopened, "the editor opened again by itself");
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"editor-ready").await;
+
+    // The editor gets the keys. A command from it runs only after Enter.
+    terminal.write_all(b"/edited-command\n").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    assert_ne!(terminal_flags(&terminal), initial_flags);
+    let (ran, _) = read_for(&mut terminal, b"Unknown", Duration::from_secs(1)).await;
+    assert!(!ran, "the edited command ran by itself");
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Unknown").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_redraw_clears_the_screen_and_draws_it_again() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal.write_all(b"\x1b[200~/redraw\x1b[201~").unwrap();
+    read_until(&mut terminal, b"Pasted").await;
+    terminal.write_all(b"\r").unwrap();
+    // Both can arrive in one read.
+    let drawn = read_until(&mut terminal, b"Drawing the screen again.").await;
+    assert!(drawn.windows(4).any(|bytes| bytes == b"\x1b[2J"));
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_exports_saved_tool_cards_after_a_write_failure() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
@@ -378,6 +442,17 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
     .expect("selected answer is persisted in the composer draft");
 
     // Leave the answer in the composer instead of submitting a provider turn.
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+
+    // The next start reads the saved choice.
+    std::fs::remove_file(&draft).unwrap();
+    let (child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/timestamps status\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Timestamps visible").await;
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
@@ -523,9 +598,14 @@ async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
         .write_all(b"\x1b[200~/model list\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Select Provider").await;
+    // The model counts appear without a key. Only changed cells are written, so the text can
+    // end before the "s".
+    read_until(&mut terminal, b"9 model").await;
     // Home selects the exact match even when filtering retained a later row.
     terminal.write_all(b"moa\x1b[H\r").unwrap();
     read_until(&mut terminal, b"moa:default").await;
+    // Enter chooses a model once the list has been there for half a second.
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Model switched to: moa:default").await;
 
@@ -582,6 +662,10 @@ async fn native_tui_model_picker_cancels_or_persists_the_confirmed_model() {
   default: fixture-a
   provider: local-test
 tools: []
+quick_commands:
+  pick:
+    type: alias
+    target: /model
 llm_providers:
   local-test:
     base_url: http://127.0.0.1:1/v1
@@ -604,13 +688,16 @@ llm_providers:
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
     terminal.write_all(b"q").unwrap();
-    read_until(&mut terminal, b"Model switch cancelled.").await;
+    let cancelled = read_until(&mut terminal, b"Model switch cancelled.").await;
+    // Every cell is painted again, so none of the picker's text stays.
+    assert!(cancelled.windows(4).any(|bytes| bytes == b"\x1b[2J"));
     assert_eq!(std::fs::read(&config).unwrap(), original);
 
     terminal.write_all(open_picker).unwrap();
     read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
     let persisted: serde_yaml::Value =
@@ -624,6 +711,32 @@ llm_providers:
         Some("http://127.0.0.1:1/v1")
     );
 
+    let saved = std::fs::read(&config).unwrap();
+    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
+        // An alias of `/model` asks for the provider first.
+        terminal.write_all(b"\x1b[200~/pick\x1b[201~\r").unwrap();
+        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
+        if select_provider {
+            sleep(Duration::from_millis(700)).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+        }
+        if confirm_model {
+            terminal.write_all(b"k").unwrap();
+            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
+            sleep(Duration::from_millis(700)).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
+        } else {
+            terminal.write_all(b"q").unwrap();
+            read_until(&mut terminal, b"Model switch cancelled.").await;
+            assert_eq!(std::fs::read(&config).unwrap(), saved);
+        }
+    }
+    let persisted: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
+
     terminal.write_all(b"\x1b[200~/quit\x1b[201~\r").unwrap();
     let restored = read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(restored.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
@@ -633,41 +746,6 @@ llm_providers:
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
-
-    let saved = std::fs::read(&config).unwrap();
-    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
-        let (mut child, mut terminal, initial_flags) = start_in_pty(
-            sandbox.path(),
-            &["--ignore-rules", "--oneshot", "/model"],
-            false,
-        );
-        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
-        if select_provider {
-            terminal.write_all(b"\r").unwrap();
-            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
-        }
-        if confirm_model {
-            terminal.write_all(b"k").unwrap();
-            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
-            terminal.write_all(b"\r").unwrap();
-            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
-        } else {
-            terminal.write_all(b"q").unwrap();
-            read_until(&mut terminal, b"Model switch cancelled.").await;
-        }
-        assert!(timeout(Duration::from_secs(10), child.wait())
-            .await
-            .expect("one-shot model picker shutdown timeout")
-            .expect("wait for isolated CLI")
-            .success());
-        assert_eq!(terminal_flags(&terminal), initial_flags);
-        if !confirm_model {
-            assert_eq!(std::fs::read(&config).unwrap(), saved);
-        }
-    }
-    let persisted: serde_yaml::Value =
-        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
 }
 
 #[tokio::test]
@@ -1073,7 +1151,10 @@ async fn native_tui_restores_the_selected_sessions_unsent_draft() {
 async fn native_tui_copies_a_reply_to_the_users_terminal_over_ssh() {
     let (_sandbox, command) = copy_fixture();
     let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
-    read_until(&mut terminal, b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07").await;
+    // The notice follows the copy, so the command has ended once it shows.
+    let output = read_until(&mut terminal, b"Sent latest assistant message").await;
+    let copy = b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07";
+    assert!(output.windows(copy.len()).any(|bytes| bytes == copy));
 
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
@@ -1214,7 +1295,7 @@ async fn native_tui_reports_a_failed_save_and_accepts_the_next_command() {
     );
     read_until(&mut terminal, b"\x1b[?1049h").await;
     terminal
-        .write_all(b"\x1b[200~/save fixture-blocked\x1b[201~\r")
+        .write_all(b"\x1b[200~/save fixture-blocked --force\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Failed to write session snapshot").await;
     assert_eq!(
@@ -1766,6 +1847,48 @@ async fn native_tui_plan_controls_set_depth_and_block_an_unsupported_task() {
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn native_tui_qos_commands_report_and_apply_route_tuning() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut child, mut terminal, _) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+
+    let logs = sandbox.path().join("hermes/logs");
+    for (command, saved) in [
+        ("/qos health", "route-health.json"),
+        ("/qos autotune", "route-autotune.json"),
+        ("/qos autotune apply", "route-autotune.env"),
+    ] {
+        let saved = logs.join(saved);
+        assert!(!saved.exists(), "{command}");
+        write!(terminal, "\x1b[200~{command}\x1b[201~\r").unwrap();
+        // The app stops when nobody reads its screen, so read until the file is there.
+        for _ in 0..150 {
+            if saved.exists() {
+                break;
+            }
+            read_for(&mut terminal, b"\x1b[?1049l", Duration::from_millis(100)).await;
+        }
+        assert!(saved.exists(), "{command}");
+    }
+    terminal
+        .write_all(b"\x1b[200~/qos autotune wrong\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Usage: /qos").await;
+
+    terminal.write_all(b"\x1b[200~/quit\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
 }
 
 #[tokio::test]

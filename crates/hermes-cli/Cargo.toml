@@ -215,6 +215,7 @@ aes-gcm = "0.10"
 rand = "0.10.1"
 shlex = "1.3.0"
 arboard = { version = "3.4", default-features = false }
+unicode-segmentation = "1"
 unicode-width = "0.2"
 tempfile = "3"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
@@ -222,7 +223,7 @@ rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.19", features = ["kernel"] }
@@ -230,6 +231,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Power",
     "Win32_System_SystemServices",
 ] }
