@@ -1243,26 +1243,8 @@ async fn replace_in_files(
     apply: bool,
 ) -> Result<(Vec<Value>, Vec<String>), ToolError> {
     let (scan_words, scan_replacement) = (words.clone(), replacement.clone());
-    let (found, skipped) = run_blocking(move || -> Result<_, ToolError> {
-        let guard = HostReadGuard::new();
-        let mut root = guard.check_root(&root)?;
-        // A write refuses a link, so a linked file is judged and changed where it leads.
-        if root.is_symlink() && root.is_file() {
-            root = fs::canonicalize(&root).unwrap_or(root);
-        }
-        let files = source_files(&root).into_iter();
-        let found: Vec<(PathBuf, Value)> = files
-            .filter_map(|file| {
-                let content = guard.read_found(&file)?;
-                let (_, entry) = replace_words(&file, &content, &scan_words, &scan_replacement)?;
-                Some((file, entry))
-            })
-            .collect();
-        let skipped = guard.skipped.take().into_iter();
-        let skipped: Vec<String> = skipped.map(|file| file.display().to_string()).collect();
-        Ok((found, skipped))
-    })
-    .await?;
+    let (found, skipped) =
+        run_blocking(move || find_replacements(&root, &scan_words, &scan_replacement)).await?;
     let mut touched = Vec::new();
     for (file, preview) in found {
         if apply {
@@ -1272,6 +1254,35 @@ async fn replace_in_files(
         }
     }
     Ok((touched, skipped))
+}
+
+/// Files that hold a match, each with the entry that reports it.
+type Replacements = Vec<(PathBuf, Value)>;
+
+/// What replacing `words` would change in the source files at `root`, and the files that could
+/// not be read.
+fn find_replacements(
+    root: &Path,
+    words: &[Regex],
+    replacement: &str,
+) -> Result<(Replacements, Vec<String>), ToolError> {
+    let guard = HostReadGuard::new();
+    let mut root = guard.check_root(root)?;
+    // A write refuses a link, so a linked file is judged and changed where it leads.
+    if root.is_symlink() && root.is_file() {
+        root = fs::canonicalize(&root).unwrap_or(root);
+    }
+    let files = source_files(&root).into_iter();
+    let found = files
+        .filter_map(|file| {
+            let content = guard.read_found(&file)?;
+            let (_, entry) = replace_words(&file, &content, words, replacement)?;
+            Some((file, entry))
+        })
+        .collect();
+    let skipped = guard.skipped.take().into_iter();
+    let skipped = skipped.map(|file| file.display().to_string()).collect();
+    Ok((found, skipped))
 }
 
 /// Rewrites `file` under its edit lock. None when it no longer holds a match.
