@@ -355,6 +355,26 @@ fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
     assert!(save_transaction(&blocked, &dummy).unwrap()().is_err());
 }
 
+#[test]
+fn a_conflict_settled_or_moved_since_it_was_found_is_left_alone() {
+    let found = "top\n<<<<<<< a\nleft\n=======\nright\n>>>>>>> b\ntail\nmore\nlast\nend\n";
+    let conflict = parse_conflicts(Path::new("merge.txt"), found, 0).remove(0);
+    let (a, b) = conflict_range(&conflict, found).unwrap();
+    assert_eq!(
+        (&found[..a], &found[b..]),
+        ("top\n", "tail\nmore\nlast\nend\n")
+    );
+    for now in [
+        "top\nleft\ntail\nmore\nlast\nend\n".to_string(),
+        format!("new\n{found}"),
+        found.replace("left", "changed"),
+        found.replace("right", "changed"),
+    ] {
+        let err = conflict_range(&conflict, &now).unwrap_err().to_string();
+        assert!(err.contains("read the conflicts again"), "{now}: {err}");
+    }
+}
+
 #[tokio::test]
 async fn conflict_backup_obstruction_fails_without_modifying_conflict_file() {
     let tmp = tempfile::tempdir().expect("tempdir");

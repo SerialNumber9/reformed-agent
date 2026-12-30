@@ -357,6 +357,22 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
     out
 }
 
+/// The bytes of `content` that hold `conflict`. The file is read again after the conflict is
+/// found, and another call may have settled it in between, so its lines must be the same.
+fn conflict_range(conflict: &ConflictHunk, content: &str) -> Result<(usize, usize), ToolError> {
+    let lines = (conflict.start_line, conflict.end_line);
+    let text = (&conflict.ours, &conflict.base, &conflict.theirs);
+    let same = |now: &ConflictHunk| {
+        (now.start_line, now.end_line) == lines && (&now.ours, &now.base, &now.theirs) == text
+    };
+    if parse_conflicts(&conflict.path, content, 0).iter().any(same) {
+        return Ok(byte_range_for_lines(content, lines.0, lines.1));
+    }
+    Err(ToolError::ExecutionFailed(
+        "the conflict changed while it was being resolved; read the conflicts again".into(),
+    ))
+}
+
 async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, ToolError> {
     let idx = params
         .get("index")
@@ -382,7 +398,7 @@ async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, 
     let read_path = conflict.path.clone();
     let content = run_blocking(move || read_edit_text(&read_path, "read conflict file")).await?;
     let expected_hash = sha256_hex(&content);
-    let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
+    let (a, b) = conflict_range(&conflict, &content)?;
     let mut next = String::new();
     next.push_str(&content[..a]);
     next.push_str(&replacement);
