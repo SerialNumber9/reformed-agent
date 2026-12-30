@@ -20,6 +20,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "kimi-coding-cn",
     "minimax",
     "minimax-cn",
+    "minimax-oauth",
     "novita",
     "stepfun",
     "nous",
@@ -658,6 +659,23 @@ mod tests {
     }
 
     #[test]
+    fn the_minimax_sign_in_service_is_a_provider_under_each_name() {
+        let keep = |settings: &str, typed: &str| {
+            super::keep_settings_provider(settings, typed, &[] as &[&str], |_| false)
+        };
+        for name in [
+            "minimax-oauth",
+            "minimax_oauth",
+            "minimax-portal",
+            "minimax-global",
+        ] {
+            let typed = format!("{name}:MiniMax-M3");
+            assert_eq!(keep("openai:gpt-5.5", &typed), typed);
+            assert_eq!(keep(&format!("{name}:MiniMax-M2.5"), "MiniMax-M3"), typed);
+        }
+    }
+
+    #[test]
     fn a_typed_model_keeps_the_provider_in_the_settings() {
         let keep = |settings: &str, typed: &str, providers: &[&str]| {
             super::keep_settings_provider(settings, typed, providers, |name| {
@@ -685,10 +703,10 @@ mod tests {
             ("openai:gpt-5.5", "mistral:7b", "mistral:7b"),
             // Later steps explain or resolve these.
             ("ollama:qwen3:8b", "", ""),
+            ("ollama:qwen3:8b", "list", "list"),
             ("ollama:qwen3:8b", "anthropic", "anthropic"),
             ("ollama:qwen3:8b", "lab", "lab"),
             ("ollama:qwen3:8b", "AUTO", "AUTO"),
-            ("ollama:qwen3:8b", "list", "list"),
             // The settings name no provider, or the name is the one in use.
             ("gpt-5.5", "llama3:8b", "llama3:8b"),
             ("auto:gpt-4o", "gpt-4.1", "gpt-4.1"),
@@ -884,11 +902,7 @@ mod tests {
             &["minimax-oauth"],
             None
         ));
-        assert!(!super::is_provider_prefix(
-            "minimax-global",
-            &["minimax"],
-            None
-        ));
+        assert!(super::is_provider_prefix("minimax-global", none, None));
         assert_eq!(
             super::split_qualified_provider_model(
                 "minimax-global:MiniMax-M3",
@@ -905,11 +919,6 @@ mod tests {
             ),
             Some(("minimax-global", "MiniMax-M3"))
         );
-        assert!(!super::is_provider_prefix(
-            "minimax-global",
-            none,
-            Some("minimax")
-        ));
 
         for model in [
             "bf16/auto:fast",
