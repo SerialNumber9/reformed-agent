@@ -287,7 +287,7 @@ def provider(home, env):
 
     fixture = Path(__file__).resolve().parents[1] / "fixture.py"
     service = subprocess.Popen(  # nosec B603 - Isolated Python runs the local fixture
-        [sys.executable, "-I", "-B", fixture, home, "24"],
+        ["/usr/bin/python3", "-I", "-B", fixture, home, "24"],
         env=env,
         cwd=home,
     )

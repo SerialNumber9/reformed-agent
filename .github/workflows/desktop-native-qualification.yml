@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/desktop-qualification
+          sparse-checkout: tests/desktop-qualification
       - name: Download the candidate
         if: inputs.source != 'published'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -139,7 +139,7 @@ jobs:
           MSI_SHA256: ${{ inputs.msi_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          python -B -I -u scripts/desktop-qualification/windows/launch.py $env:SCENARIO |
+          python -B -I -u tests/desktop-qualification/windows/launch.py $env:SCENARIO |
             Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'observations.txt')
           $result = $LASTEXITCODE
           if ($result -ne 0) { throw "Windows checks failed ($result)" }
@@ -160,7 +160,7 @@ jobs:
           args=(--arch "$arch" --case "$SCENARIO" --version 1.0.0 --candidate "$dir/candidate/$asset")
           if [[ "$SCENARIO" != fresh ]]; then args+=(--prior "$dir/old/$asset"); fi
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_TEMP="$RUNNER_TEMP" \
-            /usr/bin/python3 -B -E -s scripts/desktop-qualification/macos/qualify.py \
+            /usr/bin/python3 -B -E -s tests/desktop-qualification/macos/qualify.py \
             "${args[@]}" --sha256 "$(printf '%s' "$digest" | tr A-F a-f)" | tee "$RUNNER_TEMP/observations.txt"
       - name: Save observations
         if: always()

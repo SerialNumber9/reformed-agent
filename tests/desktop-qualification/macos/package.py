@@ -64,7 +64,7 @@ def files(app):
     return found
 
 
-def check_copy(app, arch, expected, run):
+def check_copy(app, arch, expected, options):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     for key, value in {
         "CFBundleIdentifier": BUNDLE,
@@ -79,33 +79,34 @@ def check_copy(app, arch, expected, run):
     for name in EXECUTABLES:
         exe = app / "Contents/MacOS" / name
         require(exe.stat().st_mode & 0o111, f"Not executable: {name}")
-        require(run("lipo", "-archs", exe) == arch, f"Wrong architecture: {name}")
+        result = subprocess.run(["/usr/bin/lipo", "-archs", exe], check=True, **options)  # nosec B603
+        require(result.stdout.strip() == arch, f"Wrong architecture: {name}")
 
 
 def install(home, env, arch, dmg, expected, pinned, record):
-    def run(*argv):
-        return subprocess.run(  # nosec B603 - Fixed system tools on the clean PATH
-            argv, cwd=home, env=env, check=True, timeout=75, capture_output=True, text=True
-        ).stdout.strip()
-
     verify_dmg(dmg, pinned)
-    run("hdiutil", "verify", dmg)
+    options = {"cwd": home, "env": env, "timeout": 75, "capture_output": True, "text": True}
+    subprocess.run(["/usr/bin/hdiutil", "verify", dmg], check=True, **options)  # nosec B603
     record("verified-dmg", version=expected, sha256=pinned, bytes=dmg.stat().st_size)
     mount = home / ("mounted-" + expected)
     mount.mkdir()
     target = home / "Applications" / APP
-    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
+    subprocess.run(  # nosec B603 - Read-only mount of the verified DMG
+        ["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg],
+        check=True,
+        **options,
+    )
     try:
         source = mount / APP
         original = files(source)
-        check_copy(source, arch, expected, run)
+        check_copy(source, arch, expected, options)
         if target.exists():
             target.rename(home / "previous.app")
-        run("ditto", source, target)
+        subprocess.run(["/usr/bin/ditto", source, target], check=True, **options)  # nosec B603
         require(files(target) == original, "Installed app differs from DMG")
     finally:
-        run("hdiutil", "detach", mount)
-    check_copy(target, arch, expected, run)
+        subprocess.run(["/usr/bin/hdiutil", "detach", mount], check=True, **options)  # nosec B603
+    check_copy(target, arch, expected, options)
     binaries = target / "Contents/MacOS"
     record(
         "installed",
@@ -119,15 +120,12 @@ def install(home, env, arch, dmg, expected, pinned, record):
 def assess(binaries, env, record):
     """Keep browser trust evidence separate from the normal LaunchServices test."""
     bundle = binaries.parents[1]
-    for check, command in (
-        ("signature", ["codesign", "--verify", "--deep", "--strict", bundle]),
-        ("gatekeeper", ["spctl", "--assess", "--type", "execute", bundle]),
-    ):
-        result = subprocess.run(  # nosec B603 - Fixed trust tools, verified bundle
-            command,
-            env=env,
-            capture_output=True,
-            timeout=65,
-            check=False,
-        )
-        record(check, exit=result.returncode, accepted=result.returncode == 0)
+    options = {"env": env, "capture_output": True, "timeout": 65}
+    signature = subprocess.run(  # nosec B603 - Assess the installed bundle
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle], check=False, **options
+    )
+    record("signature", exit=signature.returncode, accepted=signature.returncode == 0)
+    trust = subprocess.run(  # nosec B603 - Record the system policy decision
+        ["/usr/sbin/spctl", "--assess", "--type", "execute", bundle], check=False, **options
+    )
+    record("gatekeeper", exit=trust.returncode, accepted=trust.returncode == 0)

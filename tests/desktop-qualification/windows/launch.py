@@ -16,7 +16,7 @@ from ctypes.wintypes import DWORD, HANDLE
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BIN = Path(os.environ["PROGRAMFILES"]) / "Reformed Agent Desktop"
+BIN = Path(r"C:\Program Files\Reformed Agent Desktop")
 APP = BIN / "reformed-desktop.exe"
 ENGINE = BIN / "reformed.exe"
 SERVICE = HERE.parent / "fixture.py"
@@ -147,6 +147,9 @@ TRUSTED = {
 def trusted():
     for key, value in TRUSTED.items():
         require(os.environ.get(key) == value, "Require a trusted hosted Windows dispatch")
+    require(Path(sys.executable).is_absolute(), "Expected an absolute Python path")
+    require(Path(os.environ["PROGRAMFILES"]) == BIN.parent, "Unexpected program directory")
+    require(Path(os.environ["SYSTEMROOT"]) == Path(r"C:\Windows"), "Unexpected system root")
 
 
 def preflight():
@@ -209,10 +212,9 @@ def installed(version, root, env):
 
 def install(path, expected, version, root, env):
     checked_msi(path, expected)
-    exe = Path(os.environ["SYSTEMROOT"]) / "System32/msiexec.exe"
     proc = sp.run(  # nosec B603 - System MSI installer and verified package
         [
-            exe,
+            r"C:\Windows\System32\msiexec.exe",
             "/i",
             path,
             "/qn",
@@ -326,9 +328,7 @@ def run_hosted(mode):
 
 def desktop(root, case, opts):
     args = [APP] if case == "legacy" else [APP, "--private-engine"]
-    startup = sp.STARTUPINFO()
-    startup.dwFlags = sp.STARTF_USESHOWWINDOW
-    startup.wShowWindow = 4  # SW_SHOWNOACTIVATE
+    startup = sp.STARTUPINFO(dwFlags=sp.STARTF_USESHOWWINDOW, wShowWindow=4)  # SW_SHOWNOACTIVATE
     with (root / (case + "-app.log")).open("xb") as log:
         app = sp.Popen(  # nosec B603 - Installed desktop, fixed arguments
             args,
@@ -337,10 +337,9 @@ def desktop(root, case, opts):
             stderr=sp.STDOUT,
             **opts,
         )
-    ps = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     sp.run(  # nosec B603 - System PowerShell and this checkout's UI test
         [
-            ps,
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
             "-NoProfile",
             "-NonInteractive",
             "-File",
@@ -514,15 +513,7 @@ def supervise(case, package=None):
             raise c.WinError(c.get_last_error())
         with (root / "test.log").open("xb") as output:
             proc = sp.Popen(  # nosec B603 - Isolated Python runs this test worker
-                [
-                    sys.executable,
-                    "-B",
-                    "-I",
-                    "-u",
-                    Path(__file__).resolve(),
-                    "--worker",
-                    case,
-                ],
+                [sys.executable, "-B", "-I", "-u", Path(__file__).resolve(), "--worker", case],
                 cwd=root,
                 env=private_env(root) | TRUSTED,
                 stdin=sp.PIPE,

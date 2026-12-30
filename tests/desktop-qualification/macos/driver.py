@@ -57,11 +57,11 @@ class Application:
         self.path = binaries / "reformed-desktop"
         self.engine = binaries / "reformed"
         require(not identify(self.path), "Unexpected existing app")
-        args = ["/usr/bin/open", "-n"]
+        args = []
         for key, value in env.items():
             args.extend(["--env", f"{key}={value}"])
         subprocess.run(  # nosec B603 - System launcher, installed bundle
-            [*args, binaries.parents[1]],
+            ["/usr/bin/open", "-n", *args, binaries.parents[1]],
             env=env,
             check=True,
             timeout=40,

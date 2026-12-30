@@ -19,14 +19,18 @@ function Write-TestStep([string]$Name) {
 }
 function Wait-TestCondition([string]$Step, [scriptblock]$Probe, [int]$Timeout = 12) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $stale = 0
     do {
         if ($app.HasExited) { throw ('Desktop exited during {0}, code {1}' -f $Step,$app.ExitCode) }
         try {
             if (& $Probe) { return }
-        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # WebView2 can replace a control between lookup and use. The next probe finds it again.
+            $stale++
+        }
         Start-Sleep -Milliseconds 140
     } until ($watch.Elapsed.TotalSeconds -ge $Timeout)
-    throw ('Timed out during {0}' -f $Step)
+    throw ('Timed out during {0} after {1} stale controls' -f $Step,$stale)
 }
 function Get-TestControl([string]$Name, [string]$Kind = 'Button') {
     $byName = [System.Windows.Automation.PropertyCondition]::new(
@@ -135,7 +139,7 @@ function Test-InterruptedTurn([string]$Key) {
         $watch.Restart()
         $old.Kill()
         if (!$old.WaitForExit(4000)) { throw 'Old engine did not exit' }
-        Wait-TestCondition 'new engine' { $next = Get-TestGateway; $next -and $next -ne $oldId } 25
+        Wait-TestCondition 'new engine' { $next = Get-TestGateway; $next -and $next -ne $oldId } -Timeout 25
         Wait-TestIdle
         Write-TestStep ('Gateway {0} replaced by {1}, ready in {2} ms' -f $oldId,(Get-TestGateway),$watch.ElapsedMilliseconds)
         Wait-TestCondition 'interruption warning' { (Get-TestText) -match 'previous reply was interrupted' }
@@ -143,25 +147,25 @@ function Test-InterruptedTurn([string]$Key) {
     }
     Send-TestPrompt 'health108'
     Wait-TestReply 'health108'
-    Wait-TestCondition 'delayed reply finished' { Test-Path -LiteralPath "$root\delays.jsonl" } 18
+    Wait-TestCondition 'delayed reply finished' { Test-Path -LiteralPath "$root\delays.jsonl" } -Timeout 18
     Start-Sleep -Milliseconds 900
     if ((Get-TestText) -match ('Checked ' + $Key)) { throw 'Late completion' }
     Write-TestStep 'No late completion after the delay'
 }
 
 try {
-    Wait-TestCondition 'desktop window' { $app.Refresh(); $app.MainWindowHandle -ne 0 } 30
+    Wait-TestCondition 'desktop window' { $app.Refresh(); $app.MainWindowHandle -ne 0 } -Timeout 30
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     if ($window.Current.ProcessId -ne $AppId) { throw 'Window ownership changed' }
     if ($Case -eq 'legacy') {
-        Wait-TestCondition 'prior engine' { (Get-TestText) -match '^Engine: Connected' } 25
+        Wait-TestCondition 'prior engine' { (Get-TestText) -match '^Engine: Connected' } -Timeout 25
         Wait-TestCondition 'prior editor' { (Get-TestControl 'Message' 'Edit').Current.IsEnabled }
         Send-TestPrompt 'upgrade101'
-        Wait-TestCondition 'prior reply' { (Get-TestText) -contains 'Assistant: Checked upgrade101' } 24
+        Wait-TestCondition 'prior reply' { (Get-TestText) -contains 'Assistant: Checked upgrade101' } -Timeout 24
         Write-TestStep 'Received reply in the prior desktop'
         return
     }
-    Wait-TestCondition 'connection' { (Get-TestText) -contains 'Connected' } 24
+    Wait-TestCondition 'connection' { (Get-TestText) -contains 'Connected' } -Timeout 24
     Wait-TestCondition 'private engine' { Get-TestGateway }
     if (Get-TestControl 'Stop with the window') { Invoke-TestButton 'Stop with the window' }
     if ($Case -eq 'migrated') {
@@ -188,9 +192,9 @@ try {
     Wait-TestReply 'fresh103'
     switch ($Case) {
         'approval' {
-            Test-ApprovalChoice 'refuse107' 'Refuse' 0 0
-            Test-ApprovalChoice 'allow106' 'Allow once' 0 1
-            Test-ApprovalChoice 'repeat111' 'Refuse' 1 1
+            Test-ApprovalChoice -Key 'refuse107' -Choice 'Refuse' -Before 0 -After 0
+            Test-ApprovalChoice -Key 'allow106' -Choice 'Allow once' -Before 0 -After 1
+            Test-ApprovalChoice -Key 'repeat111' -Choice 'Refuse' -Before 1 -After 1
         }
         'cancel' { Test-InterruptedTurn 'cancel104' }
         'reconnect' { Test-InterruptedTurn 'reconnect105' }
