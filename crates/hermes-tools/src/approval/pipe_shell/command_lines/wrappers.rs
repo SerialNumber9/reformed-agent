@@ -419,11 +419,11 @@ fn fish_long_opt<'w>(
         if let Some(code) = attached.or(next) {
             codes.push(code);
         }
-        let step = 1 + usize::from(attached.is_none());
+        let step = if attached.is_none() { 2 } else { 1 };
         return (step, "command".starts_with(name));
     }
     let valued = attached.is_none() && long_prefix(FISH_VALUED_LONG, name);
-    (1 + usize::from(valued), false)
+    (if valued { 2 } else { 1 }, false)
 }
 
 /// As [`fish_long_opt`], for a bundle of short options.
@@ -438,10 +438,10 @@ fn fish_short_opt<'w>(
             if let Some(code) = Some(rest).filter(|rest| !rest.is_empty()).or(next) {
                 codes.push(code);
             }
-            return (1 + usize::from(rest.is_empty()), letter == 'c');
+            return (if rest.is_empty() { 2 } else { 1 }, letter == 'c');
         }
         if FISH_VALUED_SHORT.contains(letter) {
-            return (1 + usize::from(rest.is_empty()), false);
+            return (if rest.is_empty() { 2 } else { 1 }, false);
         }
     }
     (1, false)

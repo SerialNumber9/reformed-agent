@@ -198,10 +198,12 @@ fn sql_over_several_lines_asks_only_without_a_where() {
 
 #[test]
 fn code_that_cannot_be_read_counts_as_unclear() {
-    let unread = ["bash -c -- 'echo \"open'", "pwsh -cwa"];
+    // 1 wrapper more than is followed.
+    const TOO_DEEP: &str = "bash -c -- 'nohup nohup nohup nohup id'";
+    let unread = ["bash -c -- 'echo \"open'", "pwsh -cwa", TOO_DEEP];
     assert_windows_floor(&unread, Some(TargetDescriptor::WinFloorUnparsedCommand));
     assert_ship_code(
-        &["pwsh -cwa"],
+        &["pwsh -cwa", TOO_DEEP],
         Some(TargetDescriptor::ShipCodeUnparsedWrapper),
     );
 }
