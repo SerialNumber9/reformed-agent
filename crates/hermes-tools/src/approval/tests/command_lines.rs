@@ -166,7 +166,7 @@ fn opaque_readings_that_may_hide_a_command_fail_closed() {
 #[test]
 fn arithmetic_that_bash_reads_as_subshells_is_read() {
     assert_hardline(&["((reboot) )", "((rm '-rf' /) )", "echo $((reboot) )"]);
-    assert_no_hardline(&["echo $((1 << 2))", "(( x = 1 << 2 ))"]);
+    assert_no_hardline(&["echo $((1 << 2))", "(( x = 1 << 2 ))", "((reboot | 1))"]);
 }
 
 #[test]

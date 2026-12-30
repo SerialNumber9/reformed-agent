@@ -197,6 +197,16 @@ fn sql_over_several_lines_asks_only_without_a_where() {
 }
 
 #[test]
+fn code_that_cannot_be_read_counts_as_unclear() {
+    let unread = ["bash -c -- 'echo \"open'", "pwsh -cwa"];
+    assert_windows_floor(&unread, Some(TargetDescriptor::WinFloorUnparsedCommand));
+    assert_ship_code(
+        &["pwsh -cwa"],
+        Some(TargetDescriptor::ShipCodeUnparsedWrapper),
+    );
+}
+
+#[test]
 fn a_backslash_does_not_escape_a_quote_in_powershell_or_cmd() {
     assert_windows_floor(
         &[
@@ -418,6 +428,7 @@ fn quoted_arguments_of_guarded_programs_match_the_patterns() {
             "sed -i '' s/a/b/ '/etc/y'",
             "sed -i -e s/a/b/ -e '/bin/d' '/etc/y'",
             "sed -i --expression s/a/b/ '/etc/y'",
+            "sed -i s/a/b/ conf '/etc/y'",
             "killall -s '9' x",
         ],
         ApprovalDecision::RequiresConfirmation,
