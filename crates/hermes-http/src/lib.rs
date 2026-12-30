@@ -1182,6 +1182,7 @@ fn build_agent_for_gateway_context(
         select_startup_model_with_fallback(config, &effective_model).selected_model;
     let provider = build_provider(config, &effective_model);
     let mut agent_config = build_agent_config(config, &effective_model);
+    agent_config.skip_context_references = true;
     if let Some(personality) = ctx.personality.clone() {
         agent_config.personality = Some(personality);
     }
