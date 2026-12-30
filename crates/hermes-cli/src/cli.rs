@@ -921,7 +921,7 @@ pub struct ChatArgs {
     /// Preload a skill before chatting.
     #[arg(long)]
     pub preload_skill: Option<String>,
-    /// Skip confirmation for dangerous tools.
+    /// Report whether the current session allows YOLO mode. Approval rules still apply.
     #[arg(long)]
     pub yolo: bool,
 }
