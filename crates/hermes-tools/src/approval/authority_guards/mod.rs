@@ -289,13 +289,15 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
         // The words after `-File` belong to a script, which is not read.
         let host = before_script(slice);
-        let first = slice.iter().enumerate().find(|&(at, t)| {
-            is_powershell_command(t)
-                || is_powershell_file(t)
-                || (at < host.len() && is_powershell_flag(t, "file"))
-        });
+        let first = host
+            .iter()
+            .find(|t| is_powershell_command(t) || is_powershell_flag(t, "file"))
+            .or_else(|| {
+                let mut words = slice.iter();
+                words.find(|t| is_powershell_command(t) || is_powershell_file(t))
+            });
         let named = slice.iter().position(|t| is_powershell_command(t));
-        if first.is_some_and(|(_, t)| !is_powershell_command(t)) {
+        if first.is_some_and(|t| !is_powershell_command(t)) {
             tree.unread_code = true;
             tree.uncertain |= named.is_none() && slice[1..].iter().any(|t| is_powershell_file(t));
         }

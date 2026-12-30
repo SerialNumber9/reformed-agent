@@ -174,6 +174,14 @@ pub(super) struct ProgramResult {
     pub(super) carrier: Vec<String>,
 }
 
+/// Where a wrapper's options and positionals lead.
+enum Scan {
+    /// The index of the program it runs.
+    Program(usize),
+    /// It runs no later word. Words before this index are checked.
+    End(usize),
+}
+
 /// Wrappers whose number or mode is often a variable (`timeout "$T" make`).
 const VALUE_WRAPPERS: &[&str] = &["nice", "timeout", "stdbuf", "ionice"];
 
@@ -209,7 +217,7 @@ impl Wrapper {
         words: &[&Word],
         mut at: usize,
         carrier: &mut Vec<String>,
-    ) -> Result<Result<usize, usize>, &'static str> {
+    ) -> Result<Scan, &'static str> {
         let mut positionals = self.positionals;
         let mut end_options = false;
         while let Some(word) = words.get(at) {
@@ -225,17 +233,17 @@ impl Wrapper {
                         let Some((skip, code)) = self.option(flag, words.get(at + 1).copied())
                         else {
                             if self.name != "ionice" {
-                                return Ok(Err(words.len()));
+                                return Ok(Scan::End(words.len()));
                             }
                             // Only process numbers follow (`-p $$`, `-p$$`).
                             let raw = text[word.start..word.end].trim_start_matches('-');
                             let query = raw.starts_with(['p', 'P', 'u']);
-                            return Ok(Err(at + usize::from(!query)));
+                            return Ok(Scan::End(at + usize::from(!query)));
                         };
                         if let Some(code) = code {
                             let code_end = at + 1 + skip;
                             carrier.push(self.carrier_code(text, code, &words[code_end..])?);
-                            return Ok(Err(code_end));
+                            return Ok(Scan::End(code_end));
                         }
                         at += 1 + skip;
                         continue;
@@ -252,7 +260,7 @@ impl Wrapper {
                 break;
             }
         }
-        Ok(Ok(at))
+        Ok(Scan::Program(at))
     }
 
     /// Formats carrier code: `env -S <code> <rest...>` splits `<code>` per GNU
@@ -384,14 +392,14 @@ const FISH_CODE_LONG: &[&str] = &["command", "init-command"];
 pub(super) fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize, bool) {
     let mut codes = Vec::new();
     let mut has_command = false;
-    let mut at = 0;
-    while let Some(word) = args.get(at) {
+    let mut rest = args;
+    while let [word, after @ ..] = rest {
         if word.value == "--" {
-            at += 1;
+            rest = after;
             break;
         }
-        let next = args.get(at + 1).copied().map(|next| next.value.as_str());
-        let (step, is_command) = if let Some(long) = word.value.strip_prefix("--") {
+        let next = after.first().map(|next| next.value.as_str());
+        let (takes_next, is_command) = if let Some(long) = word.value.strip_prefix("--") {
             fish_long_opt(long, next, &mut codes)
         } else if let Some(letters) = word.value.strip_prefix('-') {
             fish_short_opt(letters, next, &mut codes)
@@ -399,19 +407,25 @@ pub(super) fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize, bool) {
             break;
         };
         has_command |= is_command;
-        at += step;
+        rest = match after {
+            [_, after @ ..] if takes_next => after,
+            _ => after,
+        };
     }
-    let reads_stdin = !has_command && at >= args.len();
-    let check_end = at + usize::from(codes.is_empty());
-    (codes, check_end.min(args.len()), reads_stdin)
+    let reads_stdin = !has_command && rest.is_empty();
+    // The script operand counts too.
+    if codes.is_empty() {
+        rest = rest.get(1..).unwrap_or_default();
+    }
+    (codes, args.len() - rest.len(), reads_stdin)
 }
 
-/// How many words the option takes up, and whether it is `--command`.
+/// Whether the option takes the next word, and whether it is `--command`.
 fn fish_long_opt<'w>(
     long: &'w str,
     next: Option<&'w str>,
     codes: &mut Vec<&'w str>,
-) -> (usize, bool) {
+) -> (bool, bool) {
     let (name, attached) = long
         .split_once('=')
         .map_or((long, None), |(name, code)| (name, Some(code)));
@@ -419,11 +433,10 @@ fn fish_long_opt<'w>(
         if let Some(code) = attached.or(next) {
             codes.push(code);
         }
-        let step = if attached.is_none() { 2 } else { 1 };
-        return (step, "command".starts_with(name));
+        return (attached.is_none(), "command".starts_with(name));
     }
     let valued = attached.is_none() && long_prefix(FISH_VALUED_LONG, name);
-    (if valued { 2 } else { 1 }, false)
+    (valued, false)
 }
 
 /// As [`fish_long_opt`], for a bundle of short options.
@@ -431,20 +444,20 @@ fn fish_short_opt<'w>(
     letters: &'w str,
     next: Option<&'w str>,
     codes: &mut Vec<&'w str>,
-) -> (usize, bool) {
+) -> (bool, bool) {
     for (pos, letter) in letters.char_indices() {
         let rest = &letters[pos + letter.len_utf8()..];
         if matches!(letter, 'c' | 'C') {
             if let Some(code) = Some(rest).filter(|rest| !rest.is_empty()).or(next) {
                 codes.push(code);
             }
-            return (if rest.is_empty() { 2 } else { 1 }, letter == 'c');
+            return (rest.is_empty(), letter == 'c');
         }
         if FISH_VALUED_SHORT.contains(letter) {
-            return (if rest.is_empty() { 2 } else { 1 }, false);
+            return (rest.is_empty(), false);
         }
     }
-    (1, false)
+    (false, false)
 }
 
 pub(super) fn reserved(word: &Word) -> bool {
@@ -464,13 +477,10 @@ pub(super) fn program(
 ) -> Result<ProgramResult, &'static str> {
     let mut at = 0;
     let mut carrier = Vec::new();
-    loop {
+    // Each turn passes at least 1 word.
+    for _ in words {
         let Some(word) = words.get(at) else {
-            return Ok(ProgramResult {
-                start: None,
-                check_end: words.len(),
-                carrier,
-            });
+            break;
         };
         let raw = &text[word.start..word.end];
         if is_assignment(raw) || reserved(word) {
@@ -483,8 +493,8 @@ pub(super) fn program(
         let name = CommandName::new(raw, &word.value);
         match WRAPPERS.iter().find(|wrapper| name.is(&[wrapper.name])) {
             Some(wrapper) => match wrapper.scan(text, words, at + 1, &mut carrier)? {
-                Ok(next) => at = next,
-                Err(check_end) => {
+                Scan::Program(next) => at = next,
+                Scan::End(check_end) => {
                     return Ok(ProgramResult {
                         start: None,
                         check_end,
@@ -501,4 +511,9 @@ pub(super) fn program(
             }
         }
     }
+    Ok(ProgramResult {
+        start: None,
+        check_end: words.len(),
+        carrier,
+    })
 }

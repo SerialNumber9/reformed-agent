@@ -132,7 +132,11 @@ impl ShellWords {
     fn feed(&mut self, text: &str) {
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
-        while i < chars.len() && !self.broken {
+        // Each turn reads at least 1 character.
+        for _ in 0..chars.len() {
+            if self.broken || i >= chars.len() {
+                break;
+            }
             i = match self.quote {
                 Some(quote) => self.quoted(&chars, i, quote),
                 None => self.bare(&chars, i),

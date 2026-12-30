@@ -30,6 +30,9 @@ fn github_specs_accept_only_plain_names_and_numbers() {
         let refused = error_text(parse_github_spec(spec));
         assert!(refused.contains(reason), "{spec}: {refused}");
     }
+    // 1 part is a number in the repository of the current folder, if it has one.
+    let refused = error_text(parse_github_spec("x"));
+    assert!(!refused.contains("must be pr://number"), "{refused}");
     assert!(!is_valid_github_segment(""));
 }
 

@@ -438,6 +438,7 @@ fn quoted_arguments_of_guarded_programs_match_the_patterns() {
     assert_decision(
         &[
             "sed -i '/etc/d' f",
+            "sed -E -i '/etc/d' f",
             "sed -i '' '/bin/d' f",
             "sed -i -e '/bin/d' -ne '/usr/d' f",
             "sed -i",
