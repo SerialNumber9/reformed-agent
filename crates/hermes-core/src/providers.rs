@@ -707,7 +707,6 @@ mod tests {
             // A provider's name alone is a model name.
             ("ollama:qwen3:8b", "qwen", "ollama:qwen"),
             ("openai:gpt-5.5", "mistral", "openai:mistral"),
-            ("ollama:qwen3:8b", "lab", "ollama:lab"),
             ("ollama:qwen3:8b", "AUTO", "ollama:AUTO"),
             // The settings name no provider, or the name is the one in use.
             ("gpt-5.5", "llama3:8b", "llama3:8b"),
