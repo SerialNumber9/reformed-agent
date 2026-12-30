@@ -68,6 +68,8 @@ impl MessagingProfile {
 
 const OLLAMA_BLOCK: &str =
     "model: {default: 'qwen3:8b', provider: ollama, base_url: 'http://192.0.2.1:11434/v1'}\n";
+const OLLAMA_IN_NAME: &str =
+    "model: {default: 'ollama:qwen3:8b', base_url: 'http://192.0.2.1:11434/v1'}\n";
 const OLLAMA: &str = "model: ollama:qwen3:8b\n";
 const OPENAI: &str = "model: openai:gpt-5.5\n";
 const MANAGED_PROVIDER: (&str, &str) = ("managed/config.yaml", "model: {provider: ollama}\n");
@@ -85,8 +87,9 @@ async fn assert_saved_as_used(cases: &[Case<'_>]) {
         let saved = std::fs::read_to_string(profile.home.path().join("config.yaml")).unwrap();
         let restarted = profile.replies(&["hello"]).await;
         assert_eq!(restarted, [*expected], "{files:?} {commands:?} saved {saved}");
-        if files[0].1 == OLLAMA_BLOCK && expected.starts_with("ollama:") {
-            assert!(saved.contains("192.0.2.1"), "{commands:?} saved {saved}");
+        if [OLLAMA_BLOCK, OLLAMA_IN_NAME].contains(&files[0].1) {
+            let is_kept = saved.contains("192.0.2.1");
+            assert_eq!(is_kept, expected.starts_with("ollama:"), "{commands:?} saved {saved}");
         }
     }
 }
@@ -114,6 +117,16 @@ async fn a_saved_messaging_model_uses_providers_from_every_settings_file() {
             &[("config.yaml", OPENAI)],
             &["/model minimax-oauth:MiniMax-M3 --global"],
             "minimax-oauth:MiniMax-M3",
+        ),
+        (
+            &[("config.yaml", OLLAMA_IN_NAME)],
+            &["/model llama3.2 --global"],
+            "ollama:llama3.2",
+        ),
+        (
+            &[("config.yaml", OLLAMA_IN_NAME)],
+            &["/model openai:gpt-5.5 --global"],
+            "openai:gpt-5.5",
         ),
     ])
     .await;
@@ -200,7 +213,7 @@ async fn a_messaging_provider_command_applies_to_the_name_typed_before_it() {
     let profile = MessagingProfile::new(&[("config.yaml", OPENAI)]);
     for (model, expected) in [
         ("/model gpt-4o-mini --session", "openrouter:gpt-4o-mini"),
-        ("/model openai:gpt-4o --session", "openai:gpt-4o"),
+        ("/model openai:gpt-4o --session", "openrouter:gpt-4o"),
     ] {
         let replies = profile.replies(&[model, "/provider openrouter", "hello"]).await;
         assert_eq!(replies[2], expected);
@@ -218,4 +231,28 @@ async fn a_later_messaging_default_leaves_a_chosen_model_with_its_provider() {
     let other = "other chat: /model anthropic:claude-opus-4-6 --global";
     let replies = profile.replies(&["/model llama3.2 --session", other, "hello"]).await;
     assert_eq!(replies[2], "ollama:llama3.2");
+}
+
+#[tokio::test]
+async fn a_chosen_provider_replaces_the_one_in_the_model() {
+    if !crate::isolated_test_profile::enter(
+        "tests::a_chosen_provider_replaces_the_one_in_the_model",
+    ) {
+        return;
+    }
+    let anthropic = "model: anthropic:claude-opus-4-6\n";
+    for (settings, commands, expected) in [
+        (anthropic, &["/provider ollama"][..], "ollama:claude-opus-4-6"),
+        (OLLAMA, &["/provider lmstudio"], "lmstudio:qwen3:8b"),
+        (OLLAMA, &["/provider ollama"], "ollama:qwen3:8b"),
+        (OPENAI, &["/model anthropic:claude-opus-4-6", "/provider ollama"], "ollama:claude-opus-4-6"),
+        (OPENAI, &["/model mistral:7b", "/provider ollama"], "ollama:mistral:7b"),
+        (OLLAMA, &["/model mistral:7b", "/provider lmstudio"], "lmstudio:mistral:7b"),
+        (OLLAMA, &["/provider openai", "/model gpt-5.5"], "openai:gpt-5.5"),
+    ] {
+        let profile = MessagingProfile::new(&[("config.yaml", settings)]);
+        let messages = [commands, &["hello"]].concat();
+        let replies = profile.replies(&messages).await;
+        assert_eq!(replies.last().unwrap(), expected, "{settings} {commands:?}");
+    }
 }

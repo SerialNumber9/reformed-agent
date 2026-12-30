@@ -19,10 +19,7 @@ pub fn resolve_model_for_gateway(
     }
 
     if let Some(provider) = &ctx.provider {
-        if let Some((_, model_part)) = default_model.split_once(':') {
-            return format!("{}:{}", provider, model_part);
-        }
-        return format!("{}:{}", provider, default_model);
+        return config.replace_provider(provider, default_model);
     }
 
     default_model.to_string()
@@ -56,26 +53,36 @@ impl Gateway {
         // A name that starts with a provider replaces the one chosen for the chat.
         let has_own = request.provider.is_none() && full == request.model && full.contains(':');
         state.provider = ctx.provider.filter(|_| !has_own);
-        let typed = request.model.clone();
-        if state.provider.is_some() {
-            state.model = Some(typed);
+        // Without a provider of its own, a later default must not move this chat to another.
+        let is_chosen = state.provider.is_some();
+        state.model = Some(if is_chosen {
+            ctx.model.unwrap_or_default()
         } else {
-            // A later default must not move this chat to another provider.
-            state.model = Some(full.clone());
-            state.typed_model = Some((typed, full.clone()));
-        }
+            full.clone()
+        });
         full
     }
 
-    /// Switches the chat to `provider`, also for a model typed without one.
+    /// Switches the chat to `provider`, which replaces the one in the name of its model.
     pub(super) async fn choose_provider(&self, session_key: &str, provider: String) {
         let mut states = self.runtime_state.write().await;
         let state = states.entry(session_key.to_string()).or_default();
-        state.provider = Some(provider);
-        if let Some((typed, full)) = state.typed_model.take() {
-            if state.model.as_ref() == Some(&full) {
-                state.model = Some(typed);
-            }
+        if let Some(model) = &mut state.model {
+            *model = self.model_settings.replace_provider(&provider, model);
         }
+        state.provider = Some(provider);
+    }
+
+    /// The model that the chat in `state` uses: its own, or else `default` with its provider.
+    pub(super) fn chat_model(
+        &self,
+        state: &SessionRuntimeState,
+        default: Option<String>,
+    ) -> Option<String> {
+        let own = state.model.clone();
+        own.or_else(|| match &state.provider {
+            Some(provider) => Some(self.model_settings.replace_provider(provider, &default?)),
+            None => default,
+        })
     }
 }

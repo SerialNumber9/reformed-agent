@@ -794,6 +794,27 @@ impl GatewayConfig {
     /// [`keep_settings_provider`](hermes_core::providers::keep_settings_provider)
     /// with the providers in this configuration.
     pub fn keep_settings_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
+        hermes_core::providers::keep_settings_provider(
+            settings_model.unwrap_or_default(),
+            typed,
+            &self.named_providers(),
+            |provider| self.is_local_or_custom_provider(provider),
+        )
+    }
+
+    /// [`replace_provider`](hermes_core::providers::replace_provider)
+    /// with the providers in this configuration.
+    pub fn replace_provider(&self, provider: &str, model: &str) -> String {
+        hermes_core::providers::replace_provider(
+            provider,
+            model,
+            &self.named_providers(),
+            |provider| self.is_local_or_custom_provider(provider),
+        )
+    }
+
+    /// The `llm_providers` entries whose names can start a model name.
+    fn named_providers(&self) -> Vec<&String> {
         // An API key in the environment makes an entry for a built-in provider. Only an
         // address there says that a name such as `qwen:7b` is meant for that provider.
         let has_address = |entry: &LlmProviderConfig| {
@@ -801,18 +822,12 @@ impl GatewayConfig {
             base_url.is_some_and(|url| !url.trim().is_empty())
         };
         let entries = self.llm_providers.iter();
-        let providers: Vec<&String> = entries
+        entries
             .filter(|(name, entry)| {
                 has_address(entry) || !hermes_core::providers::is_known_provider(name)
             })
             .map(|(name, _)| name)
-            .collect();
-        hermes_core::providers::keep_settings_provider(
-            settings_model.unwrap_or_default(),
-            typed,
-            &providers,
-            |provider| self.is_local_or_custom_provider(provider),
-        )
+            .collect()
     }
 
     /// Like [`Self::keep_settings_provider`], for a model that a chat can start with: there the

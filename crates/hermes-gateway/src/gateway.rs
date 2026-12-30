@@ -427,8 +427,6 @@ enum CompressionOutcome {
 #[derive(Debug, Clone, Default)]
 struct SessionRuntimeState {
     model: Option<String>,
-    /// A name typed for `/model` without a provider, and the full name in `model` for it.
-    typed_model: Option<(String, String)>,
     provider: Option<String>,
     profile: Option<String>,
     branch: Option<String>,

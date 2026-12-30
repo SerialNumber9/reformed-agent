@@ -299,6 +299,25 @@ pub fn keep_settings_provider<S: AsRef<str>>(
     }
 }
 
+/// `model` on `provider`, instead of on the provider that its name starts with.
+pub fn replace_provider<S: AsRef<str>>(
+    provider: &str,
+    model: &str,
+    configured_providers: &[S],
+    is_local_or_custom: impl Fn(&str) -> bool,
+) -> String {
+    let name = match split_qualified_provider_model(model, configured_providers, Some(provider)) {
+        Some((prefix, tag))
+            if !(is_ollama_tag(prefix, tag, configured_providers)
+                && is_local_or_custom(provider)) =>
+        {
+            tag
+        }
+        _ => model.trim(),
+    };
+    format!("{provider}:{name}")
+}
+
 /// Whether `prefix:tag` is a name such as `mistral:7b`, whose family Ollama lists
 /// under the name of a hosted provider.
 fn is_ollama_tag<S: AsRef<str>>(prefix: &str, tag: &str, configured_providers: &[S]) -> bool {
@@ -672,6 +691,24 @@ mod tests {
             let typed = format!("{name}:MiniMax-M3");
             assert_eq!(keep("openai:gpt-5.5", &typed), typed);
             assert_eq!(keep(&format!("{name}:MiniMax-M2.5"), "MiniMax-M3"), typed);
+        }
+    }
+
+    #[test]
+    fn a_chosen_provider_replaces_the_one_in_the_name() {
+        for (provider, model, expected) in [
+            ("ollama", "anthropic:claude", "ollama:claude"),
+            ("ollama", " claude ", "ollama:claude"),
+            ("openai", "lab:tuned", "openai:tuned"),
+            ("other", "other:tuned", "other:tuned"),
+            ("openai", "llama3:8b", "openai:llama3:8b"),
+            // An Ollama tag is not a provider for a local server.
+            ("ollama", "mistral:7b", "ollama:mistral:7b"),
+            ("openai", "mistral:7b", "openai:7b"),
+        ] {
+            let replaced =
+                super::replace_provider(provider, model, &["lab"], |name| name == "ollama");
+            assert_eq!(replaced, expected, "{provider} {model}");
         }
     }
 
