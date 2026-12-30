@@ -66,6 +66,7 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
     match provider_model {
         Some(pm) => {
             let configured_providers = provider_slugs_for_config(&config);
+            let pm = config.keep_settings_provider(config.model.as_deref(), &pm);
             let normalized =
                 normalize_provider_model_for_providers(&pm, &configured_providers, None)?;
             let cfg_path = hermes_state_root(&cli).join("config.yaml");

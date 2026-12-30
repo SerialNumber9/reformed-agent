@@ -94,7 +94,7 @@ async fn both_handlers_save_the_selected_model_and_count_only_completed_steps() 
             let ctx = GatewayRuntimeContext {
                 session_key: format!("http:fixture-{stream}-{fallback}"),
                 platform: HTTP_PLATFORM.into(),
-                model: fallback.then(|| "missing-fixture:unavailable".into()),
+                model: fallback.then(|| "deepseek:unavailable".into()),
                 ..Default::default()
             };
             let mut tools = AgentToolRegistry::new();

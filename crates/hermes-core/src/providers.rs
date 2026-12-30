@@ -268,6 +268,46 @@ pub fn split_qualified_provider_model<'a, S: AsRef<str>>(
     }
 }
 
+/// `typed` under the provider that `settings_model` names.
+///
+/// `typed` comes back unchanged when `settings_model` names no provider, and when
+/// `typed` is empty, is `settings_model`, names a provider or asks for a list.
+pub fn keep_settings_provider<S: AsRef<str>>(
+    settings_model: &str,
+    typed: &str,
+    configured_providers: &[S],
+    is_local_or_custom: impl Fn(&str) -> bool,
+) -> String {
+    let name = typed.trim();
+    let split = |model| split_qualified_provider_model(model, configured_providers, None);
+    let Some((provider, _)) = split(settings_model) else {
+        return typed.to_string();
+    };
+    let is_unchanged = name.is_empty()
+        || name == settings_model.trim()
+        || provider.eq_ignore_ascii_case("auto")
+        || ["auto", "list", "ls"].contains(&name.to_ascii_lowercase().as_str())
+        || is_provider_prefix(name, configured_providers, None)
+        || split(name).is_some_and(|(prefix, tag)| {
+            !(is_ollama_tag(prefix, tag, configured_providers) && is_local_or_custom(provider))
+        });
+    if is_unchanged {
+        typed.to_string()
+    } else {
+        format!("{provider}:{name}")
+    }
+}
+
+/// Whether `prefix:tag` is a name such as `mistral:7b`, whose family Ollama lists
+/// under the name of a hosted provider.
+fn is_ollama_tag<S: AsRef<str>>(prefix: &str, tag: &str, configured_providers: &[S]) -> bool {
+    ["mistral", "qwen", "solar"].contains(&prefix)
+        && (tag == "latest" || tag.starts_with(|first: char| first.is_ascii_digit()))
+        && !configured_providers
+            .iter()
+            .any(|name| name.as_ref().eq_ignore_ascii_case(prefix))
+}
+
 pub fn provider_capability_for(provider: &str) -> Option<ProviderCapability> {
     let normalized = canonical_provider_id(provider);
     if normalized.is_empty() {
@@ -615,6 +655,57 @@ mod tests {
                 "models.dev merged provider missing capability bit: {provider}"
             );
         }
+    }
+
+    #[test]
+    fn a_typed_model_keeps_the_provider_in_the_settings() {
+        let keep = |settings: &str, typed: &str, providers: &[&str]| {
+            super::keep_settings_provider(settings, typed, providers, |name| {
+                ["ollama", "lab"].contains(&name)
+            })
+        };
+        for (settings, typed, expected) in [
+            ("ollama:qwen3:8b", "llama3.2", "ollama:llama3.2"),
+            ("ollama:qwen3:8b", " llama3:8b ", "ollama:llama3:8b"),
+            ("ollama:qwen3:8b", "org/model:tag", "ollama:org/model:tag"),
+            ("anthropic:claude", "nosuch:x", "anthropic:nosuch:x"),
+            // A provider in the name is a choice.
+            ("ollama:qwen3:8b", "openai:gpt-4o", "openai:gpt-4o"),
+            ("ollama:qwen3:8b", "claude:opus", "claude:opus"),
+            ("ollama:qwen3:8b", "LAB:nova", "LAB:nova"),
+            // These are the names of local models as well as of hosted providers.
+            ("ollama:qwen3:8b", "mistral:7b", "ollama:mistral:7b"),
+            ("lab:nova", "qwen:latest", "lab:qwen:latest"),
+            ("ollama:qwen3:8b", "solar:10.7b", "ollama:solar:10.7b"),
+            (
+                "ollama:qwen3:8b",
+                "mistral:mistral-large",
+                "mistral:mistral-large",
+            ),
+            ("openai:gpt-5.5", "mistral:7b", "mistral:7b"),
+            // Later steps explain or resolve these.
+            ("ollama:qwen3:8b", "", ""),
+            ("ollama:qwen3:8b", "anthropic", "anthropic"),
+            ("ollama:qwen3:8b", "lab", "lab"),
+            ("ollama:qwen3:8b", "AUTO", "AUTO"),
+            ("ollama:qwen3:8b", "list", "list"),
+            // The settings name no provider, or the name is the one in use.
+            ("gpt-5.5", "llama3:8b", "llama3:8b"),
+            ("auto:gpt-4o", "gpt-4.1", "gpt-4.1"),
+            ("ft:gpt-4o-mini:acme::abc", "gpt-4.1", "gpt-4.1"),
+            ("qwen:30b", "qwen:30b", "qwen:30b"),
+        ] {
+            assert_eq!(
+                keep(settings, typed, &["lab"]),
+                expected,
+                "{settings} {typed}"
+            );
+        }
+        assert_eq!(
+            keep("ollama:qwen3:8b", "mistral:7b", &["Mistral"]),
+            "mistral:7b"
+        );
+        assert_eq!(keep("auto:x", "gpt-4.1", &["auto"]), "gpt-4.1");
     }
 
     #[test]

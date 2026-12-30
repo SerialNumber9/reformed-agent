@@ -791,6 +791,32 @@ pub fn default_auxiliary_task_configs() -> BTreeMap<String, AuxiliaryTaskConfig>
 const BUILTIN_AUXILIARY_ENV_BRIDGE_TASKS: &[&str] = &["approval", "vision", "web_extract"];
 
 impl GatewayConfig {
+    /// [`keep_settings_provider`](hermes_core::providers::keep_settings_provider)
+    /// with the providers in this configuration.
+    pub fn keep_settings_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
+        let providers: Vec<&String> = self.llm_providers.keys().collect();
+        hermes_core::providers::keep_settings_provider(
+            settings_model.unwrap_or_default(),
+            typed,
+            &providers,
+            |provider| self.is_local_or_custom_provider(provider),
+        )
+    }
+
+    /// Whether `provider` is a local server or an address of the user's own, so no
+    /// catalogue says which models it serves.
+    pub fn is_local_or_custom_provider(&self, provider: &str) -> bool {
+        use hermes_core::local_backends as local;
+        provider == "custom"
+            || !hermes_core::providers::is_known_provider(provider)
+            || local::is_local_backend_provider(provider)
+            || self.llm_providers.iter().any(|(name, entry)| {
+                let base_url = entry.base_url.as_deref();
+                name.eq_ignore_ascii_case(provider)
+                    && base_url.is_some_and(local::is_local_or_private_base_url)
+            })
+    }
+
     /// Return auxiliary tasks pinned to a provider other than `main_provider`.
     ///
     /// Switching the main model does not clear auxiliary overrides. This helper

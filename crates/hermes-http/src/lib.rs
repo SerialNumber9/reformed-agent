@@ -1149,15 +1149,17 @@ pub fn build_provider(config: &GatewayConfig, model: &str) -> Arc<dyn LlmProvide
     build_runtime_provider(config, model)
 }
 
-fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
+fn resolve_model_for_gateway(
+    config: &GatewayConfig,
+    default_model: &str,
+    ctx: &GatewayRuntimeContext,
+) -> String {
     if let Some(model) = &ctx.model {
-        if model.contains(':') {
-            return model.clone();
-        }
-        if let Some(provider) = &ctx.provider {
-            return format!("{}:{}", provider, model);
-        }
-        return model.clone();
+        return match &ctx.provider {
+            Some(provider) if !model.contains(':') => format!("{provider}:{model}"),
+            Some(provider) => config.keep_settings_provider(Some(&format!("{provider}:")), model),
+            None => config.keep_settings_provider(Some(default_model), model),
+        };
     }
 
     if let Some(provider) = &ctx.provider {
@@ -1177,7 +1179,7 @@ fn build_agent_for_gateway_context(
 ) -> AgentLoop {
     let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("dynamic"), ctx);
+        resolve_model_for_gateway(config, config.model.as_deref().unwrap_or("dynamic"), ctx);
     let effective_model =
         select_startup_model_with_fallback(config, &effective_model).selected_model;
     let provider = build_provider(config, &effective_model);

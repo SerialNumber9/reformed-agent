@@ -1384,6 +1384,7 @@ async fn prepare_gateway_agent_turn(
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
     let effective_model = resolve_model_for_gateway(
+        config,
         config
             .model
             .as_deref()

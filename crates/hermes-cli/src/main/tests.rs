@@ -487,6 +487,54 @@ mod tests {
         assert_eq!(cfg.model.as_deref(), Some("nous:nousresearch/hermes-4-70b"));
     }
 
+    #[test]
+    fn a_model_chosen_in_a_messaging_chat_keeps_the_provider() {
+        for (provider, model, expected) in [
+            (None, "llama3.2", "ollama:llama3.2"),
+            (None, "llama3:8b", "ollama:llama3:8b"),
+            (None, "openai:gpt-4o", "openai:gpt-4o"),
+            (Some("openrouter"), "gpt-4o-mini", "openrouter:gpt-4o-mini"),
+            (Some("openrouter"), "llama3:free", "openrouter:llama3:free"),
+            (Some("openrouter"), "openai:gpt-4o", "openai:gpt-4o"),
+        ] {
+            let ctx = GatewayRuntimeContext {
+                provider: provider.map(str::to_owned),
+                model: Some(model.to_owned()),
+                ..Default::default()
+            };
+            let resolved =
+                resolve_model_for_gateway(&GatewayConfig::default(), "ollama:qwen3:8b", &ctx);
+            assert_eq!(resolved, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn run_model_keeps_the_provider_and_address_in_the_settings() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("config.yaml");
+        let base_url = "http://127.0.0.1:1/ollama/v1";
+        std::fs::write(
+            &cfg_path,
+            format!("model:\n  default: qwen3:8b\n  provider: ollama\n  base_url: {base_url}\n"),
+        )
+        .expect("write config");
+        let cli = cli_for_temp_state_root(tmp.path());
+        for typed in ["llama3.2", "llama3:8b", "mistral:7b"] {
+            run_model(cli.clone(), Some(typed.to_string()))
+                .await
+                .expect("save the model");
+            let raw = std::fs::read_to_string(&cfg_path).expect("read config");
+            assert!(raw.contains(base_url), "{raw}");
+            let cfg = load_user_config_file(&cfg_path).expect("load config");
+            assert_eq!(cfg.model, Some(format!("ollama:{typed}")));
+        }
+        run_model(cli, Some("openai:gpt-4o-mini".to_string()))
+            .await
+            .expect("a known provider in the name is used");
+        let cfg = load_user_config_file(&cfg_path).expect("load config");
+        assert_eq!(cfg.model.as_deref(), Some("openai:gpt-4o-mini"));
+    }
+
     #[tokio::test]
     async fn auth_status_does_not_refresh_expired_stored_credential() {
         let tmp = tempfile::tempdir().expect("tempdir");

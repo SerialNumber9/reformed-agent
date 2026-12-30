@@ -1028,3 +1028,46 @@ fn reqwest_is_built_without_its_system_proxy_feature() {
         assert!(!package.contains("windows-registry"), "{package}");
     }
 }
+
+#[test]
+fn hermes_model_keeps_the_provider_in_the_settings() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ollama = "model: ollama:qwen3:8b\n";
+    let openai = "model: openai:gpt-5.5\n";
+    let lab = "llm_providers: {lab: {base_url: 'https://lab.invalid/v1'}}\n";
+    let private = "model: {default: 'qwen:30b', base_url: 'http://127.0.0.1:1/v1'}\n";
+    for (user, managed, typed, expected) in [
+        (ollama, "", "llama3.2", "ollama:llama3.2"),
+        (ollama, "", "llama3:8b", "ollama:llama3:8b"),
+        (ollama, "", "mistral:7b", "ollama:mistral:7b"),
+        (ollama, "", "openai:gpt-4o", "openai:gpt-4o"),
+        (openai, "", "llama4:scout", "openai:llama4:scout"),
+        // A program that has already started passes the model on to later reads.
+        (openai, "", "openai:gpt-5.5", "openai:gpt-5.5"),
+        (openai, lab, "lab:nova", "lab:nova"),
+        (openai, "", "lab:nova", "openai:lab:nova"),
+        (private, "", "qwen:30b", "qwen:30b"),
+        ("model: ft:x::y\n", "", "ft:x::y", "ft:x::y"),
+        // With no provider in the settings the name stays as it was set.
+        ("max_turns: 7\n", "", "gpt-4o", "gpt-4o"),
+        ("model: gpt-5.5\n", "", "llama4:scout", "llama4:scout"),
+        // A managed model is used in its place.
+        (ollama, "model: gpt-4o\n", "gpt-4o", "gpt-4o"),
+        (ollama, "model: anthropic:claude\n", "llama3.2", "anthropic:claude"),
+        (ollama, "model: {provider: anthropic}\n", "claude-x", "anthropic:claude-x"),
+    ] {
+        clear_managed_scope_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let policy = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.yaml"), user).unwrap();
+        std::fs::write(policy.path().join("config.yaml"), managed).unwrap();
+        set_test_env("HERMES_HOME", home.path());
+        set_test_env("HERMES_MANAGED_DIR", policy.path());
+        set_test_env("HERMES_MODEL", typed);
+        let loaded = load_config(Some(home.path().to_string_lossy().as_ref()));
+        clear_managed_scope_test_env();
+
+        let model = loaded.unwrap().model;
+        assert_eq!(model.as_deref(), Some(expected), "{user}{managed}{typed}");
+    }
+}

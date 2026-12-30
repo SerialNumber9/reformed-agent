@@ -355,8 +355,8 @@ async fn handle_model_explain_command(
     let target = if positional.is_empty() {
         app.current_model.clone()
     } else {
-        normalize_model_target_for_providers(
-            &app.current_model,
+        typed_model_target(
+            app,
             &positional[0],
             &known_providers,
             provider_override.as_deref(),
@@ -557,6 +557,22 @@ async fn refused_base_url_note(provider: &str, config: &GatewayConfig) -> String
         .await
         .map(|reason| format!(" {reason}"))
         .unwrap_or_default()
+}
+
+/// The `provider:model` for a name typed in this chat. An `explicit_provider` is
+/// already part of `raw`.
+fn typed_model_target(
+    app: &App,
+    raw: &str,
+    known_providers: &[String],
+    explicit_provider: Option<&str>,
+) -> String {
+    let current = app.current_model.as_str();
+    let kept = match explicit_provider {
+        Some(_) => raw.to_string(),
+        None => app.config.keep_settings_provider(Some(current), raw),
+    };
+    normalize_model_target_for_providers(current, &kept, known_providers, explicit_provider)
 }
 
 fn normalize_model_target_for_providers<S: AsRef<str>>(
@@ -832,7 +848,12 @@ fn handle_model_failover_command(
                 })?
                 .trim();
             let known_providers = provider_slugs_for_config(&app.config);
-            let chain = parse_failover_chain_for_providers(raw, &known_providers)?;
+            let keep = |name| {
+                app.config
+                    .keep_settings_provider(Some(&app.current_model), name)
+            };
+            let raw = raw.split(',').map(keep).collect::<Vec<_>>().join(",");
+            let chain = parse_failover_chain_for_providers(&raw, &known_providers)?;
             if chain.is_empty() {
                 return Err(AgentError::Config(
                     "Failover chain cannot be empty.".to_string(),

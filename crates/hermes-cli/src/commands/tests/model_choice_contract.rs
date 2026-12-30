@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+#[tokio::test]
+async fn model_commands_keep_the_provider_in_use() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_commands_keep_the_provider_in_use",
+    ) {
+        return;
+    }
+    std::env::set_var("HERMES_MODEL_CATALOG_GUARD", "0");
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    let path = app.state_root.join("config.yaml");
+
+    for (current, typed, expected) in [
+        ("ollama:qwen3:8b", "llama3:8b", "ollama:llama3:8b"),
+        ("ollama:qwen3:8b", "gpt-4o-mini", "ollama:gpt-4o-mini"),
+        ("ollama:qwen3:8b", "mistral:7b", "ollama:mistral:7b"),
+        ("ollama:qwen3:8b", "openai:gpt-4o", "openai:gpt-4o"),
+        ("openai:gpt-5.5", "llama4:scout", "openai:llama4:scout"),
+    ] {
+        app.current_model = current.into();
+        let report = command_output(&mut app, "/model", &["explain", typed]).await;
+        assert!(report.contains(&format!("target: {expected}\n")), "{report}");
+        let chain = command_output(&mut app, "/model", &["failover", "set", typed]).await;
+        assert!(chain.contains(&format!("Failover chain set: {expected}")), "{chain}");
+        command_output(&mut app, "/config", &["set", "model", typed]).await;
+        assert_eq!(app.config.model.as_deref(), Some(expected));
+        assert_eq!(app.current_model, expected);
+        app.current_model = current.into();
+        command_output(&mut app, "/model", &[typed]).await;
+        assert_eq!(app.current_model, expected);
+        let saved = hermes_config::load_user_config_file(&path).unwrap();
+        assert_eq!(saved.model.as_deref(), Some(expected));
+    }
+
+    // `--provider` has already chosen for the name.
+    app.current_model = "ollama:qwen3:8b".into();
+    command_output(&mut app, "/model", &["7b", "--provider", "mistral"]).await;
+    assert_eq!(app.current_model, "mistral:7b");
+}
+
+#[tokio::test]
+async fn quorum_models_keep_the_provider_in_use() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::quorum_models_keep_the_provider_in_use",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    Arc::make_mut(&mut app.config)
+        .llm_providers
+        .insert("lab".into(), Default::default());
+    app.current_model = "lab:nova".into();
+    handle_quorum_command(
+        &mut app,
+        &["models", "llama3:8b,mistral:7b,gpt-4o-mini,:x,nosuch:y"],
+    )
+    .await
+    .expect("save voter list");
+    let policy = load_quorum_policy().expect("read voter list");
+    let expected = ["lab:llama3:8b", "lab:mistral:7b", "lab:gpt-4o-mini", "lab:nosuch:y"];
+    assert_eq!(policy.models, expected);
+}

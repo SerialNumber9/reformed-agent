@@ -329,7 +329,7 @@ async fn gateway_model_resolution_handles_each_form_of_override() {
                 ] {
                     ctx.provider = provider.map(str::to_owned);
                     ctx.model = model.map(str::to_owned);
-                    assert_eq!(resolve_model_for_gateway(default, &ctx), expected);
+                    assert_eq!(resolve_model_for_gateway(&GatewayConfig::default(), default, &ctx), expected);
                 }
                 Ok("checked model overrides".into())
             })
