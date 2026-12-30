@@ -69,3 +69,24 @@ async fn quorum_models_keep_the_provider_in_use() {
     let expected = ["lab:llama3:8b", "lab:mistral:7b", "lab:gpt-4o-mini", "lab:nosuch:y"];
     assert_eq!(policy.models, expected);
 }
+
+#[test]
+fn an_editor_model_without_a_provider_uses_the_one_in_the_settings() {
+    let settings = |model: Option<&str>| GatewayConfig {
+        model: model.map(str::to_string),
+        ..GatewayConfig::default()
+    };
+    let mut session = hermes_acp::SessionState::new("editor".into(), ".".into());
+    for (chosen, expected) in [
+        (None, "ollama:qwen3:8b"),
+        (Some("llama3.2"), "ollama:llama3.2"),
+        (Some("llama3:8b"), "ollama:llama3:8b"),
+        (Some("mistral:7b"), "ollama:mistral:7b"),
+        (Some("openai:gpt-4o"), "openai:gpt-4o"),
+    ] {
+        session.model = chosen.map(str::to_string);
+        assert_eq!(acp_model(&settings(Some("ollama:qwen3:8b")), &session), expected);
+    }
+    session.model = None;
+    assert_eq!(acp_model(&settings(None), &session), "dynamic");
+}
