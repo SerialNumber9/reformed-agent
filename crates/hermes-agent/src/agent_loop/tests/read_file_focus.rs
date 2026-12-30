@@ -130,3 +130,84 @@ fn a_read_result_without_call_id_or_content_does_not_count() {
     messages[2].content = None;
     assert!(retry(&messages, ANSWER));
 }
+
+fn lookup(request: &str, path: &str, data: &str) -> Vec<Message> {
+    let mut messages = turn();
+    messages[0] = Message::user(request);
+    let call = &mut messages[1].tool_calls.as_mut().expect("read call")[0];
+    call.function.arguments = json!({"path": path}).to_string();
+    messages[2].content = Some(json!({"result": data}).to_string());
+    messages
+}
+
+#[test]
+fn a_short_answer_can_be_grounded_in_the_requested_read() {
+    let prompt =
+        "Use read_file on ./stock.tsv. Which shelf holds item 71? Reply with just the code.";
+    let data = "item\tshelf\n170\tRED\n71\tAMBER\n";
+    let file = std::env::var_os("TERMINAL_CWD")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().expect("test directory"))
+        .join("stock.tsv");
+    for path in ["./stock.tsv", &file.to_string_lossy().replace('\\', "/")] {
+        let messages = lookup(prompt, path, data);
+        for answer in ["AMBER", " AMBER\n"] {
+            assert!(!retry(&messages, answer), "{path}: {answer:?}");
+        }
+        for answer in [
+            "RED",
+            "AM",
+            "BER",
+            "amber",
+            "AMBER RED",
+            "RAIN",
+            "It is AMBER.",
+        ] {
+            assert!(retry(&messages, answer), "{path}: {answer:?}");
+        }
+    }
+    let messages = lookup(
+        "Read /reports/key.txt and return only the value.",
+        "/reports/key.txt",
+        "0123",
+    );
+    assert!(!retry(&messages, "0123"));
+    assert!(retry(&messages, "123"));
+}
+
+#[test]
+fn a_short_answer_still_needs_a_matching_current_read_and_request() {
+    let prompt = "Read ./data/list.txt using read_file. Return only the colour for 27.";
+    let data = "27,BLUE\n127,BLACK";
+    let mut messages = lookup(prompt, "./data/list.txt", data);
+    assert!(!retry(&messages, "BLUE"));
+    assert!(retry(&messages, "BLACK"));
+    for path in [
+        "./other/list.txt",
+        "list.txt",
+        "./data/list.txt.bak",
+        "./Data/list.txt",
+    ] {
+        assert!(retry(&lookup(prompt, path, data), "BLUE"), "{path}");
+    }
+    for other in [
+        "Read ./data/list.txt using read_file and explain the colour for 27.",
+        "Read ./data/list.txt using read_file. Compare with my_flag. Return only the colour.",
+        "Read ./data/list.txt using read_file. Reply with just the colour for 9.",
+        "Read ./data/list.txt using read_file. Return only the common colour of 27 and 127.",
+        "Read ./data/list.txt using read_file. Return only the colour for 027.",
+    ] {
+        assert!(
+            retry(&lookup(other, "./data/list.txt", data), "BLUE"),
+            "{other}"
+        );
+    }
+    messages.push(Message::user(prompt));
+    assert!(retry(&messages, "BLUE"));
+    messages.pop();
+    messages[2].tool_call_id = Some("other".into());
+    assert!(retry(&messages, "BLUE"));
+    messages[2].tool_call_id = Some("read1".into());
+    messages[2].content = Some(json!({"error": "partial read", "result": data}).to_string());
+    assert!(retry(&messages, "BLUE"));
+}
