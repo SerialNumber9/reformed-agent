@@ -48,6 +48,31 @@ fn hardline_reads_the_program_behind_prlimit_flock_unbuffer_and_screen() {
 }
 
 #[test]
+fn the_value_of_a_wrapper_option_is_not_its_program() {
+    let sudo = "-u -g -h -p -U -D -R -T -a -c -r -t -C --user --group --host --prompt --chdir \
+        --auth-type --login-class --role --type --chroot --command-timeout --other-user --close-from";
+    for (wrapper, options, before_program) in [
+        ("sudo", sudo, ""),
+        ("env", "-u -C -a --unset --chdir --argv0", ""),
+        ("exec", "-a", ""),
+        ("doas", "-a -u -C", ""),
+        ("nice", "-n --adjustment", ""),
+        ("timeout", "-k -s --kill-after --signal", "5 "),
+        ("stdbuf", "-i -o -e --input --output --error", ""),
+        ("ionice", "-c -n --class --classdata", ""),
+        ("time", "-f -o --format --output", ""),
+        ("prlimit", "-p -o --pid --output", ""),
+        ("flock", "-w -E --wait --timeout --conflict-exit-code", "job.lock "),
+        ("screen", "-S -c -e -h -p -s -t -T", ""),
+    ] {
+        for option in options.split_whitespace() {
+            assert_hardline(&[&format!("{wrapper} {option} value {before_program}reboot")]);
+            assert_no_hardline(&[&format!("{wrapper} {option} reboot {before_program}ls")]);
+        }
+    }
+}
+
+#[test]
 fn wrapper_lookups_reattaches_and_lock_files_are_not_programs() {
     assert_no_hardline(&[
         "flock /tmp/hermes.lock python backup.py",
