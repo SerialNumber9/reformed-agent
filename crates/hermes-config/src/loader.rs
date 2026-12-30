@@ -2903,7 +2903,9 @@ pub use cloud_rule::files_allow_cloud;
 pub use config_files::load_config_files;
 mod config_path;
 mod config_update;
-pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
+pub use config_update::{
+    lock_for_update, persist_model_selection, persist_typed_model, UserConfigEdit,
+};
 mod record;
 pub use record::create_new_owner_only_text;
 

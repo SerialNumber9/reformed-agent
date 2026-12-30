@@ -54,6 +54,45 @@ future: {values: [false, 1, "01"]}
 }
 
 #[test]
+fn a_saved_name_without_a_provider_stays_with_the_saved_one() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let block =
+        "model: {default: 'qwen3:8b', provider: ollama, base_url: 'http://192.0.2.1:11434/v1'}\n";
+    let nested = "model: {default: {model: 'qwen3:8b', provider: ollama}}\n";
+    let in_name = "model: {default: 'ollama:qwen3:8b', api_mode: chat}\n";
+    let text = "model: 'ollama:qwen3:8b'\n";
+    for initial in [block, nested, in_name, text] {
+        for typed in ["llama3.2", "llama3:8b", "mistral:7b", ":llama3.2"] {
+            fs::write(&path, initial).unwrap();
+            let name = typed.trim_start_matches(':');
+            if typed.starts_with(':') && [in_name, text].contains(&initial) {
+                continue;
+            }
+            let saved = persist_typed_model(&path, typed).unwrap();
+            let expected = format!("ollama:{name}");
+            assert_eq!(
+                saved.model.as_deref(),
+                Some(&*expected),
+                "{initial} {typed}"
+            );
+            let model = &yaml(&fs::read_to_string(&path).unwrap())["model"];
+            let before = &yaml(initial)["model"];
+            for setting in ["base_url", "api_mode", "provider"] {
+                assert_eq!(model.get(setting), before.get(setting), "{initial} {typed}");
+            }
+        }
+    }
+    fs::write(&path, block).unwrap();
+    let other = persist_typed_model(&path, "anthropic:claude-opus-5-6").unwrap();
+    assert_eq!(other.model.as_deref(), Some("anthropic:claude-opus-5-6"));
+    fs::write(&path, "model: gpt-5.5\n").unwrap();
+    let plain = persist_typed_model(&path, "gpt-4.1").unwrap();
+    assert_eq!(plain.model.as_deref(), Some("gpt-4.1"));
+}
+
+#[test]
 fn reselect_keeps_comments_and_same_route_model_change_only_drops_context() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();

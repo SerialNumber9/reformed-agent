@@ -631,7 +631,7 @@ impl Gateway {
         let model = model.to_owned();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let note = match hermes_config::persist_model_selection(&path, &model) {
+            let note = match hermes_config::persist_typed_model(&path, &model) {
                 Ok(_) => format!("Saved to {}.", path.display()),
                 // Keep the existing process-only fallback on a file or syntax error.
                 // Never send the underlying error, which can quote profile values.
