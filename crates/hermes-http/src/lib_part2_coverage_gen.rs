@@ -304,7 +304,9 @@ async fn gateway_model_resolution_handles_each_form_of_override() {
                         "other:picked",
                     ),
                     ("old:default", None, Some("picked"), "picked"),
-                    ("old:default", Some("new"), None, "new:default"),
+                    ("openai:default", Some("new"), None, "new:default"),
+                    // Only a known provider is replaced: this could be a tag, as in `qwen3:8b`.
+                    ("old:default", Some("new"), None, "new:old:default"),
                     ("default", Some("new"), None, "new:default"),
                     ("old:default", None, None, "old:default"),
                 ] {

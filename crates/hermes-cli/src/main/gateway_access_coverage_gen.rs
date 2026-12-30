@@ -20,7 +20,7 @@ fn gateway_model_resolution_preserves_qualified_models_and_applies_overrides() {
             Some("large"),
             "local:large",
         ),
-        ("fallback:small:v2", Some("local"), None, "local:small:v2"),
+        ("openai:small:v2", Some("local"), None, "local:small:v2"),
         ("small", Some("local"), None, "local:small"),
     ] {
         let context = GatewayRuntimeContext {

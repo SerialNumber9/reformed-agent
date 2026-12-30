@@ -68,11 +68,7 @@ fn gateway_model_selection_preserves_explicit_routes_and_combines_unqualified_na
         "fixture-provider:default-model"
     );
     assert_eq!(
-        resolve_model_for_gateway(
-            &GatewayConfig::default(),
-            "default-provider:default-model",
-            &context
-        ),
+        resolve_model_for_gateway(&GatewayConfig::default(), "openai:default-model", &context),
         "fixture-provider:default-model"
     );
     context.model = Some("other-provider:chosen-model".into());
