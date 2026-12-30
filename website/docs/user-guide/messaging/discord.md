@@ -6,8 +6,8 @@ description: "Send messages from Reformed Agent to Discord (send only for now)"
 
 # Discord Setup
 
-:::warning Send only for now
-Reformed Agent can send messages to Discord, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about chatting, mentions, commands, sessions, voice channels and incoming voice messages or files describes upstream Hermes Agent.
+:::warning Sending only
+Reformed Agent can send the agent's messages and the results of scheduled jobs to Discord, but does not receive messages: the bot never sees or answers one. What this page says about chatting, mentions, commands, sessions, voice channels and incoming voice messages or files describes upstream Hermes Agent.
 :::
 
 Hermes Agent integrates with Discord as a bot, letting you chat with your AI assistant through direct messages or server channels. The bot receives your messages, processes them through the Hermes Agent pipeline (including tool use, memory, and reasoning), and responds in real time. It supports text, voice messages, file attachments, and slash commands.

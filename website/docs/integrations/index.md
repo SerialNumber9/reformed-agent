@@ -63,7 +63,7 @@ Text-to-speech and speech-to-text providers:
 || **MiniMax** | Good | Paid | `MINIMAX_API_KEY` |
 || **NeuTTS** | Good | Free | None needed |
 
-Speech-to-text supports six providers: local faster-whisper (free, runs on-device), a local command wrapper, Groq, OpenAI Whisper API, Mistral, and xAI. Reformed Agent does not transcribe incoming voice messages from messaging platforms yet. See [Voice & TTS](/user-guide/features/tts) and [Voice Mode](/user-guide/features/voice-mode) for details.
+Speech-to-text uses OpenAI, Groq or Mistral. There is no local speech model. Reformed Agent does not transcribe incoming voice messages from messaging platforms yet. See [Voice & TTS](/user-guide/features/tts) and [Voice Mode](/user-guide/features/voice-mode) for details.
 
 ## IDE & Editor Integration
 

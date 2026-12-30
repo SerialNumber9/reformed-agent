@@ -41,7 +41,6 @@ any|FEISHU_APP_SECRET|Example name: config.yaml reads it only through ${FEISHU_A
 any|LIMIT_TRAIN|Value of the eval_handling option in Atropos.
 any|MAIL_PASSWORD|Example name for a variable the reader chooses.
 any|MAX_OLD_SPACE_SIZE|Setting of the Camofox browser container.
-any|MCP_REMOTE_API_KEY|Example of a ${NAME} reference in the Nix module.
 any|MY_BACKEND_API_KEY|Example key in the image plugin guide.
 any|NEWPLAT_*|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
@@ -79,6 +78,5 @@ any|WSL_HOST|Shell variable that the example command sets.
 any|YOUR_APP_ID|Placeholder for the reader's own Discord application.
 any|YOUR_NUMBER|Placeholder for the reader's own phone number.
 any|YOUR_PUBLIC_IP|Placeholder for the reader's own server address.
-any|YOUR_VOICE_ID|Placeholder for the reader's own voice.
 
 # Mistakes still to correct.

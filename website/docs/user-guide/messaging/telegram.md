@@ -161,13 +161,9 @@ Anything on this list delivered as a native attachment on platforms that support
 
 ## Long Polling
 
-Reformed Agent gets Telegram messages only by **long polling**: the gateway asks Telegram's servers for new messages. It has no server that receives Telegram webhooks, so the computer must stay on and connected.
+Reformed Agent gets Telegram messages only by **long polling**: the gateway asks Telegram's servers for new messages, so it needs no public address. The computer that runs it must stay on and connected.
 
-Leave `TELEGRAM_WEBHOOK_URL` unset. If you set it without `TELEGRAM_WEBHOOK_SECRET`, the gateway does not start.
-
-## Proxy Support
-
-There is no proxy setting for Telegram alone. The gateway uses the standard `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` environment variables.
+Webhook mode is not available, because the gateway has no server for Telegram to send updates to. Leave `TELEGRAM_WEBHOOK_URL` unset, and keep polling on when `reformed gateway setup` asks. If you set the URL or `polling: false` without `TELEGRAM_WEBHOOK_SECRET`, the gateway does not start. With `polling: false` and a secret, it starts but the bot receives nothing.
 
 ## Home Channel
 
@@ -638,37 +634,15 @@ You usually don't need to configure this manually. The auto-discovery via DoH ha
 
 ## Proxy Support
 
-If your network requires an HTTP proxy to reach the internet (common in corporate environments), the Telegram adapter automatically reads standard proxy environment variables and routes all connections through the proxy.
-
-### Supported variables
-
-The adapter checks these environment variables in order, using the first one that is set:
-
-1. `HTTPS_PROXY`
-2. `HTTP_PROXY`
-3. `ALL_PROXY`
-4. `https_proxy` / `http_proxy` / `all_proxy` (lowercase variants)
-
-### Configuration
-
-Set the proxy in your environment before starting the gateway:
+If your network needs a proxy to reach Telegram, set `HTTPS_PROXY` in the environment that starts the gateway:
 
 ```bash
-export HTTPS_PROXY=http://proxy.example.com:8080
-hermes gateway
+HTTPS_PROXY=http://127.0.0.1:8080 reformed gateway run
 ```
 
-Or add it to `~/.hermes/.env`:
+You can put it in the `.env` file in the agent's home folder instead. If `HTTPS_PROXY` is not set, the gateway uses `ALL_PROXY`. The lower-case names work too.
 
-```bash
-HTTPS_PROXY=http://proxy.example.com:8080
-```
-
-The proxy applies to both the primary transport and all fallback IP transports. No additional Hermes configuration is needed — if the environment variable is set, it's used automatically.
-
-:::note
-This covers the custom fallback transport layer that Hermes uses for Telegram connections. The standard `httpx` client used elsewhere already respects proxy env vars natively.
-:::
+The proxy applies to every HTTPS request that the gateway makes, not only to Telegram. There is no setting for a proxy that only Telegram uses.
 
 ## Message Reactions
 
@@ -732,6 +706,7 @@ Numeric YAML keys are automatically normalized to strings.
 | Voice messages not transcribed | Expected for now: Reformed Agent does not transcribe incoming voice messages. Send text instead. |
 | Voice replies are files, not bubbles | Install `ffmpeg` (needed for Edge TTS Opus conversion). |
 | Bot token revoked/invalid | Generate a new token via `/revoke` then `/newbot` or `/token` in BotFather. Update your `.env` file. |
+| No messages arrive | Check that `platforms.telegram.polling` is not `false`. Webhook mode is not available. |
 
 ## Exec Approval
 

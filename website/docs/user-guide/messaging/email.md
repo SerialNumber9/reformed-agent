@@ -1,111 +1,91 @@
 ---
 sidebar_position: 7
 title: "Email"
-description: "Send email from Reformed Agent over SMTP (send only for now)"
+description: "Send scheduled job results from Reformed Agent by email"
 ---
 
 # Email Setup
 
-:::warning Send only for now
-Reformed Agent can send email, such as cron results, but does not check the inbox: the agent never sees or answers an email.
+Reformed Agent sends email through your provider's SMTP server.
+
+:::warning Sending only
+The gateway does not receive email messages. You cannot chat with the agent, run a command or approve an action from email. To chat, use a platform that can receive messages, such as [Telegram](telegram.md).
 :::
 
-This guide assumes that you have already run `reformed setup`. If you use a named profile, edit the files in `~/.reformed-agent/profiles/<name>/` instead, and add `--profile <name>` straight after `reformed` in every command in this guide.
+## What it can send
 
-## Prerequisites
+- The results of scheduled jobs that deliver to `email`.
+- Messages that the agent sends with its `send_message` tool, which is off by default. [Turn it on](whatsapp-cloud.md#step-3-let-the-agent-send-messages), then ask from a platform that can receive messages.
+- Files from your computer, as attachments.
+- For an image with a web address, the address as text.
 
-- **An email account** that can send over SMTP. Use a separate account, not your personal one.
-- **An app password** if you use Gmail or another provider that requires one.
+A text message has the subject `Hermes Agent`. A file has its caption as the subject, or `Hermes Agent - Attachment` without one. No setting changes this. The text goes out as the agent wrote it, so Markdown symbols can appear.
 
-### Gmail Setup
+## Set up the gateway
 
-1. Turn on 2-Step Verification for your Google Account.
-2. Go to [App Passwords](https://myaccount.google.com/apppasswords).
-3. Create an app password and copy it. Use it instead of your regular password.
+You need an email account for the agent. A separate account is safer than your own. Note:
 
-### Outlook / Microsoft 365
+- the address and the password. If the account uses 2-step verification, most providers need an app password. Google explains its own in [App Passwords](https://myaccount.google.com/apppasswords)
+- the SMTP host, such as `smtp.gmail.com`, and its port, which is 587 unless you change it
+- the IMAP host, such as `imap.gmail.com`. The adapter does not start without it, although the gateway reads no email
 
-The SMTP host is `smtp.office365.com` and the IMAP host is `outlook.office365.com`. Check that your account or organisation still allows a password for SMTP.
+For Microsoft 365, the SMTP host is `smtp.office365.com` and the IMAP host is `outlook.office365.com`. Check that your account or organisation still allows a password for SMTP.
 
-### Other Providers
+Run the gateway wizard, select Email and enter the values:
 
-Check your provider's documentation for the SMTP host and port, and whether you need an app password.
+```bash
+reformed gateway setup
+```
 
-## Step 1: Configure Reformed Agent
-
-Merge this into any existing `platforms` section in `~/.reformed-agent/config.yaml`:
+The wizard saves the settings in `config.yaml` in the agent's home folder, which is `~/.reformed-agent` by default. You can also write them yourself:
 
 ```yaml
 platforms:
   email:
     enabled: true
-    imap_host: "imap.gmail.com"
-    smtp_host: "smtp.gmail.com"
     username: "agent@example.com"
-    password: ${EMAIL_PASSWORD}
+    password: "your app password"
+    imap_host: "imap.example.com"
+    smtp_host: "smtp.example.com"
+    smtp_port: 587
 ```
 
-Then put the password in `~/.reformed-agent/.env`:
+Put the settings directly under `platforms.email`, not under `extra`. Keep this file private, because it holds a secret. To keep the secret out of it, write `password: ${EMAIL_PASSWORD}` and put `EMAIL_PASSWORD` in the `.env` file in the same folder. The gateway does not read that variable by itself.
 
-```bash
-EMAIL_PASSWORD=your-app-password
-```
+If you use a named profile, its files are in `~/.reformed-agent/profiles/<name>/`. Add `--profile <name>` straight after `reformed` in every command.
 
-`reformed gateway setup` can also ask for these values and save them for you.
-
-### Settings
-
-Put these directly under `platforms.email`, not under `extra`:
-
-| Setting | Required | Default | Meaning |
-|---------|----------|---------|---------|
-| `smtp_host` | Yes | None | SMTP server |
-| `smtp_port` | No | `587` | SMTP port |
-| `username` | Yes | None | Address that the agent sends from |
-| `password` | Yes | None | Password or app password |
-| `imap_host` | Yes | None | IMAP server. The adapter does not start without it, even though the gateway does not read the inbox. |
-
-## Step 2: Start the Gateway
+Then start the gateway and leave it running. It runs the scheduled jobs and sends their results:
 
 ```bash
 reformed gateway run
 ```
 
-## Step 3: Send an Email
+## Choose who gets scheduled results
 
-Leave the gateway running. In another terminal, create a job that names the address:
+In another terminal, create a job that names the address:
 
 ```bash
 reformed cron create --schedule '0 9 * * *' --prompt 'Summarise the latest technology news.' --deliver email:you@example.com
 ```
 
-This job runs at 9 am UTC each day. If you set `EMAIL_HOME_CHANNEL` in `~/.reformed-agent/.env`, `--deliver email` is enough.
+This job runs at 9 am UTC each day. To use plain `email` as the target, set the address in the environment variable `EMAIL_HOME_CHANNEL` and restart the gateway.
 
 Do not test with `reformed cron run`, which prints the result in the terminal and does not send it.
 
-The agent can also send with its `send_message` tool, which is off by default. [Turn it on](/user-guide/messaging/whatsapp-cloud#step-3-let-the-agent-send-messages), then ask from a chat platform that can receive messages.
+The gateway reads the address, the password and the 2 hosts from `config.yaml` only.
 
-## How the Adapter Sends
+## Encryption
 
-- **Subject:** `Hermes Agent` for a text message, or the caption for a file. A file without a caption uses `Hermes Agent - Attachment`. You cannot change it in the settings.
-- **Files** are sent as attachments.
+- SMTP on port 465 uses TLS from the start. On any other port, the server must offer STARTTLS, or the email is not sent.
+- This computer must trust the mail server's certificate, and the certificate must match `smtp_host`.
+- A server on this computer, such as a mail bridge at `127.0.0.1`, is used without encryption unless the port is 465.
 
 ## Troubleshooting
 
-### The adapter is skipped
-
-The gateway prints the reason at startup. Check that `imap_host`, `smtp_host`, `username` and `password` are all set.
-
-If no other platform starts, the gateway stops with `Gateway startup failed: platforms are enabled but no adapters registered.`
-
-### Emails are not sent
-
-- **Authentication failed:** for Gmail, use an app password, not your regular password.
-- **Connection failed:** check `smtp_host` and `smtp_port`.
-
-## Security
-
-- The password is stored in `~/.reformed-agent/.env`, so protect this file with `chmod 600`.
-- SMTP on port 465 uses TLS from the start. On any other port, the server must offer STARTTLS, or the email isn't sent.
-- The mail server's certificate must be trusted by this computer and match `smtp_host`.
-- An SMTP server at a loopback address, such as a mail bridge on `127.0.0.1`, is used without encryption unless the port is 465.
+| Problem | What to do |
+|---------|------------|
+| `Email is enabled but imap/smtp/username/password is incomplete` | Set all 4 values under `platforms.email`, or run `reformed gateway setup`. |
+| Your provider refuses the password | Use an app password, not the one you sign in with. |
+| The connection fails | Check `smtp_host` and `smtp_port`. |
+| The email does not arrive | Look in the spam folder, then check the address in the delivery target. |
+| `Gateway startup failed: platforms are enabled but no adapters registered` | No platform could start. Correct the settings named in the message above this one. |

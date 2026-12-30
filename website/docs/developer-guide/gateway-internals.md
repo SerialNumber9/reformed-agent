@@ -112,7 +112,7 @@ Pairing state is persisted in `gateway/pairing.py` and survives restarts.
 
 Slash commands from a chat go through `crates/hermes-gateway/src/commands.rs`:
 
-1. `canonical_command_name()` takes the command name from the message, in lower case and without the `/`
+1. `canonical_command_name()` takes the command name from the message, in lower case and without the `/` or a bot name after `@`
 2. `handle_command()` returns what the gateway must do for that command
 
 ### Running-Agent Guard

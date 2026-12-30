@@ -257,7 +257,7 @@ tts:
       timeout: 30
 ```
 
-Credentials come from your shell environment (`VOLCENGINE_APP_ID` / `VOLCENGINE_ACCESS_TOKEN`) or `~/.doubao-speech/config.yaml`. Pick a voice by adding `--voice zh-female-warm` (or any other alias from `doubao-speech list-voices`) to the command. `doubao-speech` also bundles streaming ASR. Source and full docs: [github.com/Hypnus-Yuan/doubao-speech](https://github.com/Hypnus-Yuan/doubao-speech).
+Credentials come from your shell environment (`VOLCENGINE_APP_ID` / `VOLCENGINE_ACCESS_TOKEN`) or `~/.doubao-speech/config.yaml`. Pick a voice by adding `--voice zh-female-warm` (or any other alias from `doubao-speech list-voices`) to the command. Source and full docs: [github.com/Hypnus-Yuan/doubao-speech](https://github.com/Hypnus-Yuan/doubao-speech).
 
 #### Placeholders
 
@@ -308,59 +308,26 @@ Command-type providers run with your user's permissions. Treat the template as t
 
 ## Voice Message Transcription (STT)
 
-Reformed Agent does not transcribe incoming voice messages from any messaging platform yet. The rest of this section describes upstream Hermes Agent, which adds the transcript to the conversation as normal text.
+Reformed Agent does not transcribe incoming voice messages from any messaging platform yet. The agent can transcribe an audio file with its `transcription` tool, which is off by default. To turn it on, run `reformed tools enable voice`. It uses one of these services:
 
 | Provider | Quality | Cost | API Key |
 |----------|---------|------|---------| 
-| **Local Whisper** (default) | Good | Free | None needed |
 | **Groq Whisper API** | Good–Best | Free tier | `GROQ_API_KEY` |
-| **OpenAI Whisper API** | Good–Best | Paid | `VOICE_TOOLS_OPENAI_KEY` or `OPENAI_API_KEY` |
+| **OpenAI API** (default) | Good–Best | Paid | `VOICE_TOOLS_OPENAI_KEY`, `HERMES_OPENAI_API_KEY` or `OPENAI_API_KEY` |
+| **Mistral Voxtral Transcribe** | Good | Paid | `MISTRAL_API_KEY` |
 
-:::info Zero Config
-Local transcription works out of the box when `faster-whisper` is installed. If that's unavailable, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`).
+:::info No local transcription
+Reformed Agent does not run a speech model on your computer, and it cannot call a command to transcribe audio. Each audio file goes to one of the services above.
 :::
 
 ### Configuration
 
-```yaml
-# In ~/.hermes/config.yaml
-stt:
-  provider: "local"           # "local" | "groq" | "openai" | "mistral" | "xai"
-  local:
-    model: "base"             # tiny, base, small, medium, large-v3
-  openai:
-    model: "whisper-1"        # whisper-1, gpt-4o-mini-transcribe, gpt-4o-transcribe
-  mistral:
-    model: "voxtral-mini-latest"  # voxtral-mini-latest, voxtral-mini-2602
-  xai:
-    model: "grok-stt"         # xAI Grok STT
-```
+Put the key for the service in the `.env` file in the agent's home folder. To choose the service and the model there too, see [Speech-to-Text](/user-guide/configuration#speech-to-text-stt).
 
 ### Provider Details
 
-**Local (faster-whisper)** — Runs Whisper locally via [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Uses CPU by default, GPU if available. Model sizes:
+**Groq API** — Requires `GROQ_API_KEY`. A free hosted option.
 
-| Model | Size | Speed | Quality |
-|-------|------|-------|---------|
-| `tiny` | ~75 MB | Fastest | Basic |
-| `base` | ~150 MB | Fast | Good (default) |
-| `small` | ~500 MB | Medium | Better |
-| `medium` | ~1.5 GB | Slower | Great |
-| `large-v3` | ~3 GB | Slowest | Best |
-
-**Groq API** — Requires `GROQ_API_KEY`. Good cloud fallback when you want a free hosted STT option.
-
-**OpenAI API** — Accepts `VOICE_TOOLS_OPENAI_KEY` first and falls back to `OPENAI_API_KEY`. Supports `whisper-1`, `gpt-4o-mini-transcribe`, and `gpt-4o-transcribe`.
+**OpenAI API** — Tries `VOICE_TOOLS_OPENAI_KEY`, then `HERMES_OPENAI_API_KEY`, then `OPENAI_API_KEY`. Supports `whisper-1`, `gpt-4o-mini-transcribe`, and `gpt-4o-transcribe`.
 
 **Mistral API (Voxtral Transcribe)** — Requires `MISTRAL_API_KEY`. Uses Mistral's [Voxtral Transcribe](https://docs.mistral.ai/capabilities/audio/speech_to_text/) models. Supports 13 languages, speaker diarization, and word-level timestamps.
-
-**xAI Grok STT** — Requires `XAI_API_KEY`. Posts to `https://api.x.ai/v1/stt` as multipart/form-data. Good choice if you're already using xAI for chat or TTS and want one API key for everything. Auto-detection order puts it after Groq — explicitly set `stt.provider: xai` to force it.
-
-### Fallback Behavior
-
-If your configured provider isn't available, Hermes automatically falls back:
-- **Local faster-whisper unavailable** → Tries a local `whisper` CLI before cloud providers
-- **Groq key not set** → Falls back to local transcription, then OpenAI
-- **OpenAI key not set** → Falls back to local transcription, then Groq
-- **Mistral key/SDK not set** → Skipped in auto-detect; falls through to next available provider
-- **Nothing available** → Voice messages pass through with an accurate note to the user

@@ -6,8 +6,8 @@ description: "Send messages from Reformed Agent to Slack (send only for now)"
 
 # Slack Setup
 
-:::warning Send only for now
-Reformed Agent can send messages to Slack, such as cron results, but does not receive them: the bot never sees or answers a message. What this page says about Socket Mode, chatting, mentions, commands, sessions and incoming voice messages or files describes upstream Hermes Agent.
+:::warning Sending only
+Reformed Agent can send the agent's messages and the results of scheduled jobs to Slack, but does not receive messages: the bot never sees or answers one. What this page says about Socket Mode, chatting, mentions, commands, sessions and incoming voice messages or files describes upstream Hermes Agent.
 :::
 
 Connect Hermes Agent to Slack as a bot using Socket Mode. Socket Mode uses WebSockets instead of

@@ -6,9 +6,17 @@ description: "Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, WeCom
 
 # Messaging Gateway
 
-Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, Weixin, WeCom (through [WeCom Callback](./wecom-callback.md)) or your browser. It also reacts to the Home Assistant device changes you choose. BlueBubbles (iMessage), Discord, Email, Feishu, [Google Chat](google_chat.md), [LINE](line.md), Matrix, Mattermost, QQ, Signal, Slack, SMS, WhatsApp and [WhatsApp Cloud](whatsapp-cloud.md) only send for now: the agent can post there but does not see or answer messages. Reformed Agent has no Microsoft Teams or Yuanbao adapter. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
+Chat with Reformed Agent from your messaging apps or your browser. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
 
 For the full voice feature set — including CLI microphone mode, spoken replies in messaging, and Discord voice-channel conversations — see [Voice Mode](/user-guide/features/voice-mode) and [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
+
+## Which Platforms Can Receive
+
+You can chat with the agent from DingTalk, IRC, ntfy, Telegram, Weixin and WeCom (through [WeCom Callback](./wecom-callback.md)), and through webhooks and the API server. The agent also reacts to the Home Assistant device changes that you choose.
+
+These platforms only send for now: BlueBubbles (iMessage), Discord, Email, Feishu, [Google Chat](google_chat.md), [LINE](line.md), Matrix, Mattermost, QQ, Signal, Slack, SMS, [WeCom](wecom.md) without WeCom Callback, WhatsApp and [WhatsApp Cloud](whatsapp-cloud.md). The agent can post there but does not see or answer messages. Scheduled jobs can deliver to all of them except QQ.
+
+Reformed Agent has no Microsoft Teams or Yuanbao adapter.
 
 ## Platform Comparison
 
@@ -17,25 +25,25 @@ The Google Chat, IRC, LINE and WhatsApp Cloud rows describe Reformed Agent. The 
 | Platform | Voice | Images | Files | Threads | Reactions | Typing | Streaming |
 |----------|:-----:|:------:|:-----:|:-------:|:---------:|:------:|:---------:|
 | Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Discord (send only) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Slack (send only) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Google Chat (send only) | — | — | — | ✅ | — | — | — |
 | LINE (send only) | — | ✅ | — | — | — | — | — |
-| WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
+| WhatsApp (send only) | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud (send only) | — | ✅ | — | — | — | — | — |
-| Signal | — | ✅ | ✅ | — | — | ✅ | ✅ |
-| SMS | — | — | — | — | — | — | — |
-| Email | — | ✅ | ✅ | ✅ | — | — | — |
+| Signal (send only) | — | ✅ | ✅ | — | — | ✅ | ✅ |
+| SMS (send only) | — | — | — | — | — | — | — |
+| Email (send only) | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant | — | — | — | — | — | — | — |
-| Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
-| Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Mattermost (send only) | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| Matrix (send only) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DingTalk | — | ✅ | ✅ | — | ✅ | — | ✅ |
-| Feishu/Lark | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WeCom | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
+| Feishu/Lark (send only) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| WeCom (send only) | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
 | WeCom Callback | — | — | — | — | — | — | — |
 | Weixin | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
-| BlueBubbles | — | ✅ | ✅ | — | ✅ | ✅ | — |
-| QQ | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| BlueBubbles (send only) | — | ✅ | ✅ | — | ✅ | ✅ | — |
+| QQ (send only) | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
 | IRC | — | — | — | — | — | — | — |
 
@@ -74,7 +82,7 @@ flowchart TB
         end
 
         store["Session store<br/>per chat"]
-        agent["AIAgent<br/>run_agent.py"]
+        agent["Agent loop"]
         cron["Cron scheduler<br/>ticks every 60s"]
     end
 
@@ -106,7 +114,7 @@ flowchart TB
     cron --> store
 ```
 
-Each platform adapter that can receive takes in messages, routes them through a per-chat session store, and dispatches them to the AIAgent for processing. The gateway also runs the cron scheduler, ticking every 60 seconds to execute any due jobs.
+Each platform adapter that can receive takes in messages, routes them through a per-chat session store, and sends them to the agent. The gateway also runs the cron scheduler, ticking every 60 seconds to execute any due jobs.
 
 ## Quick Setup
 
@@ -205,7 +213,6 @@ MATRIX_ALLOWED_USERS=@alice:matrix.org
 DINGTALK_ALLOWED_USERS=user-id-1
 FEISHU_ALLOWED_USERS=ou_xxxxxxxx,ou_yyyyyyyy
 WECOM_ALLOWED_USERS=user-id-1,user-id-2
-TEAMS_ALLOWED_USERS=aad-object-id-1,aad-object-id-2
 
 # Or allow
 GATEWAY_ALLOWED_USERS=123456789,987654321
@@ -414,25 +421,8 @@ Each platform has its own toolset:
 | Platform | Toolset | Capabilities |
 |----------|---------|--------------|
 | CLI | `core` | 16 everyday tools; [add more](/reference/toolsets-reference) |
-| Telegram | `hermes-telegram` | Full tools including terminal |
-| Discord | `hermes-discord` | Full tools including terminal |
-| WhatsApp | `hermes-whatsapp` | Full tools including terminal |
-| Slack | `hermes-slack` | Full tools including terminal |
-| Signal | `hermes-signal` | Full tools including terminal |
-| SMS | `hermes-sms` | Full tools including terminal |
-| Email | `hermes-email` | Full tools including terminal |
-| Home Assistant | `hermes-homeassistant` | Full tools + HA device control (ha_list_entities, ha_get_state, ha_call_service, ha_list_services) |
-| Mattermost | `hermes-mattermost` | Full tools including terminal |
-| Matrix | `hermes-matrix` | Full tools including terminal |
-| DingTalk | `hermes-dingtalk` | Full tools including terminal |
-| Feishu/Lark | `hermes-feishu` | Full tools including terminal |
-| WeCom | `hermes-wecom` | Full tools including terminal |
-| WeCom Callback | `hermes-wecom-callback` | Full tools including terminal |
-| Weixin | `hermes-weixin` | Full tools including terminal |
-| BlueBubbles | `hermes-bluebubbles` | Full tools including terminal |
-| QQBot | `hermes-qqbot` | Full tools including terminal |
-| API Server | `hermes-api-server` | Full tools (drops `clarify`, `send_message`, `text_to_speech` — programmatic access doesn't have an interactive user) |
-| Webhooks | `hermes-webhook` | Full tools including terminal |
+| Telegram and the other chat platforms | `hermes-telegram` | Same as `hermes-cli`, without `clarify`. `hermes-discord`, `hermes-slack` and `hermes-whatsapp` are the same |
+| API Server | `hermes-api-server` | `hermes-cli` without `clarify`, skills, text-to-speech, video generation or Spotify |
 
 ## Next Steps
 

@@ -1162,7 +1162,7 @@ Shell hooks are registered by calling `agent.shell_hooks.register_from_config(cf
 | Lives under | `~/.hermes/agent-hooks/` (by convention) | `~/.hermes/plugins/<name>/` | `~/.hermes/hooks/<name>/` |
 | Language | Any (Bash, Python, Go binary, …) | Python only | Python only |
 | Runs in | CLI + Gateway | CLI + Gateway | Gateway only |
-| Events | The [plugin hook events](#plugin-hooks) (incl. `subagent_stop`) | The [plugin hook events](#plugin-hooks) | Gateway lifecycle (`gateway:startup`, `agent:*`, `command:*`) |
+| Events | The [plugin hook events](#plugin-hooks) | The [plugin hook events](#plugin-hooks) | Gateway lifecycle (`gateway:startup`, `agent:*`, `command:*`) |
 | Can block a tool call | Yes (`pre_tool_call`) | Yes (`pre_tool_call`) | No |
 | Can inject LLM context | Yes (`pre_llm_call`) | Yes (`pre_llm_call`) | No |
 | Consent | First-use prompt per `(event, command)` pair | Implicit (Python plugin trust) | Implicit (dir trust) |

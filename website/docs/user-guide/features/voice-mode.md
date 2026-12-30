@@ -7,7 +7,7 @@ description: "Real-time voice conversations with Hermes Agent — CLI, Telegram,
 # Voice Mode
 
 :::warning Not yet on chat platforms
-Reformed Agent does not transcribe incoming voice messages from any chat platform yet, and Discord only sends for now. The parts of this page about talking to the agent in Telegram, Discord or a Discord voice channel describe upstream Hermes Agent.
+Reformed Agent does not transcribe incoming voice messages from any chat platform yet, and Discord only sends for now. The parts of this page about talking to the agent in Telegram, Discord or a Discord voice channel describe upstream Hermes Agent. So do the parts about `faster-whisper`, because Reformed Agent has no local speech model. See [Voice Message Transcription](/user-guide/features/tts#voice-message-transcription-stt).
 :::
 
 Hermes Agent supports full voice interaction across CLI and messaging platforms. Talk to the agent using your microphone, hear spoken replies, and have live voice conversations in Discord voice channels.

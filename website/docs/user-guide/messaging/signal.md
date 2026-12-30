@@ -6,8 +6,8 @@ description: "Send messages from Reformed Agent to Signal (send only for now)"
 
 # Signal Setup
 
-:::warning Send only for now
-Reformed Agent can send messages to Signal, such as cron results, but does not receive them: the agent never sees or answers a message. It sends through a REST service that accepts `POST /v2/send`, not the signal-cli JSON-RPC daemon set up below. The daemon setup and chat behaviour on this page describe upstream Hermes Agent.
+:::warning Sending only
+Reformed Agent can send the agent's messages and the results of scheduled jobs to Signal, but does not receive messages: the agent never sees or answers one. It sends through a REST service that accepts `POST /v2/send`, not the signal-cli JSON-RPC daemon set up below. The daemon setup and chat behaviour on this page describe upstream Hermes Agent.
 :::
 
 Hermes connects to Signal through the [signal-cli](https://github.com/AsamK/signal-cli) daemon running in HTTP mode. The adapter streams messages in real-time via SSE (Server-Sent Events) and sends responses via JSON-RPC.

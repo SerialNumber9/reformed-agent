@@ -101,7 +101,7 @@ If you set a custom `num_ctx` in Ollama (e.g., `ollama run --num_ctx 16384`), ma
 :::
 
 :::tip Timeouts with local models
-A reply fails if the model sends nothing for 15 minutes. You can't change that limit. If a large context takes longer than that, use a smaller model or a shorter context. See the [Local LLM guide](../guides/local-llm-on-mac.md#timeouts) for details.
+A reply fails if the model sends nothing for 15 minutes. This limit is the same for local and remote models, and you can't change it. If a large context takes longer than that to start, use a smaller context or a faster model. See the [Local LLM guide](../guides/local-llm-on-mac.md#timeouts) for details.
 :::
 
 ### How much does it cost?

@@ -8,8 +8,8 @@ Connect Hermes to WeCom (Enterprise WeChat) as a self-built enterprise applicati
 
 :::info WeCom Bot vs WeCom Callback
 Hermes supports two WeCom integration modes:
-- **[WeCom](wecom.md)**: only sends messages for now. Use WeCom Callback to receive them.
-- **WeCom Callback** (this page) — self-built app, receives encrypted XML callbacks. Shows as a first-class app in users' WeCom sidebar.
+- **[WeCom](wecom.md)**: only sends messages for now. It needs no public address.
+- **WeCom Callback** (this page): receives messages too. It is a self-built app that gets encrypted XML callbacks, and it shows as a first-class app in users' WeCom sidebar.
 :::
 
 ## How It Works
@@ -41,6 +41,8 @@ Hermes supports two WeCom integration modes:
 
 ### 2. Configure Hermes
 
+Run `reformed gateway setup` and select WeCom Callback, or add this to `config.yaml`:
+
 ```yaml
 platforms:
   wecom_callback:
@@ -50,8 +52,8 @@ platforms:
     corp_secret: ${WECOM_CALLBACK_CORP_SECRET}
     token: ${WECOM_CALLBACK_TOKEN}
     encoding_aes_key: ${WECOM_CALLBACK_ENCODING_AES_KEY}
-    host: "0.0.0.0"   # optional
-    port: 8645        # optional
+    host: "0.0.0.0"   # default
+    port: 8645        # default
 ```
 
 Put the 3 secrets in your `.env` file under those names. `config.yaml` reads them only through `${...}`.
@@ -59,10 +61,10 @@ Put the 3 secrets in your `.env` file under those names. `config.yaml` reads the
 ### 3. Start the Gateway
 
 ```bash
-hermes gateway
+reformed gateway
 ```
 
-(Use `hermes gateway start` only after `hermes gateway install` has registered the systemd/launchd service.)
+(Use `reformed gateway start` only after `reformed gateway install` has registered the systemd/launchd service.)
 
 The callback adapter starts an HTTP server on the configured port. WeCom will verify the callback URL via a GET request, then begin sending messages via POST.
 
@@ -80,8 +82,13 @@ Set these in `config.yaml` under `platforms.wecom_callback`:
 | `host` | `0.0.0.0` | Bind address for the HTTP callback server |
 | `port` | `8645` | Port for the HTTP callback server |
 | `path` | `/wecom/callback` | URL path for the callback endpoint |
+| `app_name` | `default` | Name of the app |
 
-Put the settings directly under `platforms.wecom_callback`, not under `extra`, and keep the quotation marks around the Agent ID. The gateway connects 1 app. It does not read a list of apps.
+Put the settings directly under `platforms.wecom_callback`, not under `extra`, and keep the quotation marks around the Agent ID.
+
+## 1 App for Each Gateway
+
+A gateway serves 1 self-built app. It does not read a list of apps. To serve a second app, run another gateway with its own [profile](/user-guide/profiles) and a different `port`.
 
 ## Access Control
 

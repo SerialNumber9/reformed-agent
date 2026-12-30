@@ -77,13 +77,19 @@ For AI provider setup (OpenRouter, Anthropic, Copilot, custom endpoints, self-ho
 
 ### Provider Timeouts
 
-Set `providers.<id>.request_timeout_seconds` in `config.yaml` to limit how long each request to a provider can take. There is no setting for a single model.
+Set `providers.<id>.request_timeout_seconds` in `config.yaml` to limit how long each request to a provider can take:
 
-If you leave it unset, a request has no overall limit, but it fails if the provider sends nothing for 15 minutes. You can't change the 15 minutes.
+```yaml
+providers:
+  openrouter:
+    request_timeout_seconds: 900
+```
+
+There is no setting for a single model. If you leave the setting out, a request has no overall limit, but it fails if the provider sends nothing for 15 minutes. You can't change the 15 minutes. The [`cli-config.yaml.example`](https://github.com/yungSNAT/reformed-agent/blob/main/cli-config.yaml.example) file has an example under `llm_providers`, which is another name for `providers`.
 
 ## Terminal Backend Configuration
 
-Hermes supports seven terminal backends. Each determines where the agent's shell commands actually execute — your local machine, a Docker container, a remote server via SSH, a Modal cloud sandbox (direct or via the Nous-managed gateway), a Daytona workspace, a Vercel Sandbox, or a Singularity/Apptainer container.
+Hermes knows 6 terminal backends. Each determines where the agent's shell commands actually execute: your local machine, a Docker container, a remote server via SSH, a Modal cloud sandbox (direct or via the Nous-managed gateway), a Daytona workspace, or a Singularity/Apptainer container.
 
 :::warning
 Reformed builds 4 of these: `local`, `docker`, `ssh` and `singularity`. With `terminal.backend` set to `modal` or `daytona`, commands and file operations stop with an error instead of running on your machine. Reformed has no `vercel_sandbox` backend, and an unknown backend name in `TERMINAL_ENV` stops Reformed at start, as does a configuration file that sets a backend other than `local` but does not load. With any backend other than `local`, the tools that work on your machine directly are off: `patch`, `search_files`, `execute_code`, `project_facts`, `project_tree`, `transcription`, `video_analyze` and `computer_use`. `vision_analyze` takes only an http(s) image URL, and `text_to_speech` only its default output path. The terminal and file read and write tools run in the backend.
@@ -91,7 +97,7 @@ Reformed builds 4 of these: `local`, `docker`, `ssh` and `singularity`. With `te
 
 ```yaml
 terminal:
-  backend: local    # local | docker | ssh | modal | daytona | vercel_sandbox | singularity
+  backend: local    # local | docker | ssh | modal | daytona | singularity
   cwd: "."          # Gateway/cron working directory (CLI always uses launch dir)
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
@@ -100,7 +106,7 @@ terminal:
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
 ```
 
-For cloud sandboxes such as Modal, Daytona, and Vercel Sandbox, `container_persistent: true` means Hermes will try to preserve filesystem state across sandbox recreation. It does not promise that the same live sandbox, PID space, or background processes will still be running later.
+For cloud sandboxes such as Modal and Daytona, `container_persistent: true` means Hermes will try to preserve filesystem state across sandbox recreation. It does not promise that the same live sandbox, PID space, or background processes will still be running later.
 
 ### Backend Overview
 
@@ -111,7 +117,6 @@ For cloud sandboxes such as Modal, Daytona, and Vercel Sandbox, `container_persi
 | **ssh** | Remote server via SSH | Network boundary | Remote dev, powerful hardware |
 | **modal** | Modal cloud sandbox | Full (cloud VM) | Ephemeral cloud compute, evals |
 | **daytona** | Daytona workspace | Full (cloud container) | Managed cloud dev environments |
-| **vercel_sandbox** | Vercel Sandbox | Full (cloud microVM) | Cloud execution with snapshot-backed filesystem persistence |
 | **singularity** | Singularity/Apptainer container | Singularity defaults | HPC clusters, shared machines |
 
 ### Local Backend
@@ -168,7 +173,7 @@ terminal:
   container_persistent: true       # Persist /workspace and /root across sessions
 ```
 
-**Requirements:** Docker Desktop or Docker Engine installed and running. The backend runs the `docker` program in `$PATH`. No setting makes it use another program, such as Podman.
+**Requirements:** Docker Desktop or Docker Engine installed and running. The backend runs the `docker` program in `$PATH`. No setting makes it use another program. To use Podman, install its `docker` command.
 
 **Container lifecycle:** Hermes reuses a single long-lived container (`docker run -d ... sleep 2h`) for every terminal and file-tool call, across sessions, `/new`, `/reset`, and `delegate_task` subagents, for the lifetime of the Hermes process. Commands run via `docker exec` with a login shell, so working-directory changes, installed packages, and files in `/workspace` all persist from one tool call to the next. The container is stopped and removed on Hermes shutdown (or when the idle-sweep reclaims it).
 
@@ -203,7 +208,7 @@ TERMINAL_SSH_USER=ubuntu
 
 You can also set `ssh_host`, `ssh_port`, `ssh_user` and `ssh_key_path` under `terminal` in `config.yaml`.
 
-**How it works:** Each command is a new `ssh` connection with `BatchMode=yes` and `StrictHostKeyChecking=accept-new`, so nothing can ask for a password. The working directory and shell variables do not carry over from one command to the next.
+**How it works:** Each command is a new `ssh` connection with `BatchMode=yes`, `StrictHostKeyChecking=accept-new` and a 10-second connection timeout. It cannot ask for a password, so the key must work without one or be loaded in your SSH agent. The working directory, exported variables and shell variables do not carry over from one command to the next.
 
 ### Modal Backend
 
@@ -267,9 +272,9 @@ SINGULARITY_IMAGE=docker://nikolaik/python-nodejs:python3.11-nodejs20
 
 **Requirements:** the `singularity` program in `$PATH`. For Apptainer, set `SINGULARITY_BINARY=apptainer`.
 
-**Image:** a `.sif` file or an address such as `docker://...`. Hermes passes it to the program unchanged.
+**Image:** a `.sif` file or an address such as `docker://...`. Hermes passes it to the program unchanged. Apptainer and Singularity keep their own caches and scratch folders, and Hermes has no setting for them.
 
-**Isolation:** Hermes adds no isolation options, so the defaults of Singularity apply. They normally make your home folder visible in the container. Do not rely on this backend to protect your files.
+**Isolation:** Hermes adds no isolation options, so the defaults of Apptainer or Singularity apply. They normally make your home folder visible in the container. Do not rely on this backend to protect your files.
 
 **Limits:** each command starts a new container. The settings `container_cpu`, `container_memory`, `container_disk` and `container_persistent` have no effect here.
 
@@ -398,7 +403,7 @@ Use the opt-in only when you intentionally want the container to work on live ho
 
 ### Persistent Shell
 
-Reformed Agent has no persistent shell. Each terminal command runs in a new shell, so the working directory, environment variables and shell variables do not carry over from one command to the next. To run several steps together, join them in 1 command, such as `cd /tmp && ls`.
+Reformed Agent has no persistent shell. Each terminal command runs in a new shell, so the working directory, environment variables and shell variables do not carry over from one command to the next. To run several steps together, join them in 1 command, such as `cd app && export MODE=test && ./run.sh`. The key `terminal.persistent_shell` from other versions has no effect.
 
 See [Code Execution](features/code-execution.md) and the [Terminal section of the README](features/tools.md) for details on each backend.
 
@@ -665,12 +670,12 @@ When the iteration budget is fully exhausted, the CLI shows a notification to th
 
 ### API Timeouts
 
-Reformed has 2 limits on a request to a provider. Both apply to local and remote providers.
+Reformed Agent has 2 limits on a request to a provider. Both apply to local and remote providers.
 
 | Limit | Default | Setting |
 |-------|---------|---------|
 | Time without any data | 15 minutes | None: it is fixed |
-| Whole request | No limit | `providers.<id>.request_timeout_seconds` |
+| Whole request | No limit | `providers.<id>.request_timeout_seconds`. See [Provider Timeouts](#provider-timeouts) |
 
 A local model can take minutes to read a large context before it sends its first word. If you set `request_timeout_seconds` for one, allow for that time.
 
@@ -1252,32 +1257,18 @@ The gateway ignores `privacy.redact_pii`. User IDs, phone numbers and chat IDs m
 
 ## Speech-to-Text (STT)
 
-```yaml
-stt:
-  provider: "local"            # "local" | "groq" | "openai" | "mistral"
-  local:
-    model: "base"              # tiny, base, small, medium, large-v3
-  openai:
-    model: "whisper-1"         # whisper-1 | gpt-4o-mini-transcribe | gpt-4o-transcribe
-  # model: "whisper-1"         # Legacy fallback key still respected
-```
-
-Provider behavior:
-
-- `local` uses `faster-whisper` running on your machine. Install it separately with `pip install faster-whisper`.
-- `groq` uses Groq's Whisper-compatible endpoint and reads `GROQ_API_KEY`.
-- `openai` uses the OpenAI speech API and reads `VOICE_TOOLS_OPENAI_KEY`.
-
-If the requested provider is unavailable, Hermes falls back automatically in this order: `local` → `groq` → `openai`.
-
-Groq and OpenAI model overrides are environment-driven:
+Reformed Agent sends audio to OpenAI, Groq or Mistral. It has no local speech model, and it does not read an `stt` section in `config.yaml`. Set these in the `.env` file in the agent's home folder, with the [key for the service](/user-guide/features/tts#voice-message-transcription-stt):
 
 ```bash
+STT_PROVIDER=openai           # openai, groq or mistral
+STT_OPENAI_MODEL=whisper-1    # or gpt-4o-mini-transcribe, gpt-4o-transcribe
 STT_GROQ_MODEL=whisper-large-v3-turbo
-STT_OPENAI_MODEL=whisper-1
-GROQ_BASE_URL=https://api.groq.com/openai/v1
+STT_MISTRAL_MODEL=voxtral-mini-latest
 STT_OPENAI_BASE_URL=https://api.openai.com/v1
+GROQ_BASE_URL=https://api.groq.com/openai/v1
 ```
+
+If you leave out `STT_PROVIDER`, Hermes uses the first service that has a key, in the order OpenAI, Groq, Mistral.
 
 ## Voice Mode (CLI)
 
@@ -1613,7 +1604,7 @@ The delegation provider uses the same credential resolution as CLI/gateway start
 
 **Precedence:** `delegation.base_url` in config → `delegation.provider` in config → parent provider (inherited). `delegation.model` in config → parent model (inherited). Setting just `model` without `provider` changes only the model name while keeping the parent's credentials (useful for switching models within the same provider like OpenRouter).
 
-**Width and depth:** Hermes runs 1 `delegate_task` call from each model reply, and you can't change that limit. `max_spawn_depth` sets the depth at which agents can no longer delegate (default `4`, lowest `1`). `HERMES_MAX_DELEGATE_DEPTH` takes priority over it. See [Subagent Delegation](features/delegation.md).
+**Width and depth:** Hermes runs 1 `delegate_task` call from each model reply, and you can't change that limit. `max_spawn_depth` sets the depth at which agents can no longer delegate (default `4`, lowest `1`). `HERMES_MAX_DELEGATE_DEPTH` takes priority over it. The keys `max_concurrent_children` and `orchestrator_enabled` from other versions have no effect. See [Subagent Delegation](features/delegation.md#depth-limit-and-nested-orchestration).
 
 ## Clarify
 
