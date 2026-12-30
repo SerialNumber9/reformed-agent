@@ -146,20 +146,22 @@ Three things to check:
 
 ### Which provider a model name uses
 
-A model name without a provider uses the provider in your settings. A name with a provider in front, such as `openai:gpt-5.5`, uses that provider.
+A model name without a provider uses the provider in your settings, even when the name is also a provider's, such as `qwen` or `mistral`. A name with a provider in front, such as `openai:gpt-5.5`, uses that provider.
 
 | In your settings | You type | Model used |
 |---|---|---|
 | `ollama:qwen3:8b` | `llama3:8b` | `ollama:llama3:8b` |
 | `ollama:qwen3:8b` | `gpt-4o-mini` | `ollama:gpt-4o-mini` |
+| `ollama:qwen3:8b` | `qwen` | `ollama:qwen` |
 | `ollama:qwen3:8b` | `openai:gpt-4o-mini` | `openai:gpt-4o-mini` |
 | `anthropic:claude-sonnet-4-6` | `nosuch:model` | `anthropic:nosuch:model`, which Anthropic answers with an error |
 
-Only a built-in provider, one of its aliases or a key of `llm_providers` counts as a provider. Any other text before a colon is part of the model name.
+Only a built-in provider (including `minimax-oauth`), one of its aliases or a key of `llm_providers` counts as a provider. Any other text before a colon is part of the model name.
 
-This applies to `-m`, `HERMES_MODEL`, `HERMES_INFERENCE_MODEL`, `reformed model`, `reformed config set model` and `/model` in a messaging chat. In a terminal chat, `/model`, `/config set model`, `/model failover set` and `/quorum models` use the provider of the model that the chat is using.
+This applies to `-m`, `HERMES_MODEL`, `HERMES_INFERENCE_MODEL`, `reformed model`, `reformed config set model`, the fallback models used at start-up, `/model` in a messaging chat and a model chosen in an editor or the desktop app. In a terminal chat, `/model`, `/config set model`, `/model failover set` and `/quorum models` use the provider of the model that the chat is using.
 
-- `mistral`, `qwen` and `solar` are hosted providers and also families of local models. With a local or custom provider, a name whose tag starts with a digit or is `latest`, such as `mistral:7b`, stays with your provider. Once `llm_providers` has an entry with that name, `mistral:7b` uses the entry.
+- Some commands treat a provider's name alone as the provider. `/model mistral` in a terminal chat lists its models, and `-m`, `reformed model` and `/model failover set` explain that a name such as `anthropic` is a provider.
+- `mistral`, `qwen` and `solar` are hosted providers and also families of local models. With a local or custom provider, a name whose tag starts with a digit or is `latest`, such as `mistral:7b`, stays with your provider. Once `llm_providers` has an entry with that name and its own `base_url`, `mistral:7b` uses the entry. An API key alone, such as `DASHSCOPE_API_KEY` for `qwen`, does not change this.
 - If your settings name no provider, a name without one goes to OpenAI.
 - `--provider` replaces the provider for the run.
 
