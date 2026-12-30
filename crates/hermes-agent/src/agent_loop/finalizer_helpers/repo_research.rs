@@ -46,56 +46,145 @@ fn explicit_task_anchors(messages: &[Message]) -> Vec<String> {
     anchors
 }
 
-// With "Use read_file on sample.txt", the only lexical anchor is the tool
-// name. An answer can instead name the exact file the user asked us to read.
-fn answer_names_requested_read(messages: &[Message], answer: &str) -> bool {
-    let user = latest_user_content(messages).unwrap_or_default();
-    let names_file = |text: &str, path: &str| {
-        text.match_indices(path).any(|(at, _)| {
-            // Keep leading dots and internal spaces, even inside quotes or
-            // asterisk emphasis. An underscore can begin or end a file name.
-            let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
-            let after = text[at + path.len()..]
-                .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
-            before.chars().next_back().is_none_or(char::is_whitespace)
-                && after.chars().next().is_none_or(char::is_whitespace)
+// For a value-only reply, repeating the tool name or the path would itself be
+// an error. Only count a whole field in a successful read. If the user supplied
+// a numeric record identifier, it must appear on the same line.
+fn read_contains_requested_value(user: &str, answer: &str, result: &str) -> bool {
+    let mut ids = user
+        .split_whitespace()
+        .map(|s| s.trim_matches(|c: char| c.is_ascii_punctuation()))
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let id = ids.next();
+    if ids.next().is_some() {
+        return false;
+    }
+    result.lines().any(|line| {
+        let mut fields = line
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '|' | '='))
+            .map(|field| field.trim_matches(['"', '\'']));
+        fields.clone().any(|f| f == answer) && id.is_none_or(|key| fields.any(|f| f == key))
+    })
+}
+
+// Match the complete requested path before applying the same normalisation
+// used by explicit_task_anchors. A matching file name alone is insufficient.
+fn requested_read_anchor(user: &str, path: &str) -> Option<String> {
+    let actual = Path::new(path);
+    let root = std::env::var_os("TERMINAL_CWD")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    user.split_whitespace()
+        .filter_map(normalize_evidence_path_token)
+        .find(|token| {
+            let requested = Path::new(token);
+            requested == actual
+                || root
+                    .as_ref()
+                    .is_some_and(|dir| dir.join(requested) == dir.join(actual))
         })
-    };
-    let mut completed = HashSet::new();
+        .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+}
+
+fn names_read_file(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(at, _)| {
+        // Keep leading dots and internal spaces, even inside quotes or
+        // asterisk emphasis. An underscore can begin or end a file name.
+        let before = text[..at].trim_end_matches(['`', '\'', '"', '(', '[', '*']);
+        let after = text[at + path.len()..]
+            .trim_start_matches(['`', '\'', '"', ')', ']', ',', ';', ':', '.', '?', '!', '*']);
+        before.chars().next_back().is_none_or(char::is_whitespace)
+            && after.chars().next().is_none_or(char::is_whitespace)
+    })
+}
+
+fn completed_read<'a>(
+    msg: &'a Message,
+    user: &str,
+    value: Option<&str>,
+) -> Option<(&'a str, bool)> {
+    if msg.role != MessageRole::Tool || msg.name.as_deref() != Some("read_file") {
+        return None;
+    }
+    let id = msg.tool_call_id.as_deref().filter(|s| !s.is_empty())?;
+    let reply: Value = serde_json::from_str(msg.content.as_deref()?).ok()?;
+    let text = reply["result"]
+        .as_str()
+        .filter(|_| reply.get("error").is_none())?;
+    Some((
+        id,
+        value.is_some_and(|answer| read_contains_requested_value(user, answer, text)),
+    ))
+}
+
+// Only pair tool results with earlier calls from this turn.
+fn current_reads(messages: &[Message], user: &str, value: Option<&str>) -> Vec<(String, bool)> {
+    let mut completed = HashMap::new();
+    let mut reads = Vec::new();
     for msg in messages
         .iter()
         .rev()
         .take_while(|m| m.role != MessageRole::User)
     {
-        if msg.role == MessageRole::Tool && msg.name.as_deref() == Some("read_file") {
-            if let (Some(id), Some(body)) = (&msg.tool_call_id, &msg.content) {
-                if serde_json::from_str::<Value>(body)
-                    .is_ok_and(|v| v.get("error").is_none() && v["result"].is_string())
-                {
-                    completed.insert(id);
-                }
-            }
+        if let Some((id, matches_value)) = completed_read(msg, user, value) {
+            completed.insert(id, matches_value);
         }
         if msg.role != MessageRole::Assistant {
             continue;
         }
         for call in msg.tool_calls.iter().flatten() {
-            if call.function.name != "read_file" || !completed.contains(&call.id) {
+            if call.function.name != "read_file" {
                 continue;
             }
-            if let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) {
-                if let Some(path) = args["path"].as_str() {
-                    if !path.trim().is_empty()
-                        && names_file(&user, path)
-                        && names_file(answer, path)
-                    {
-                        return true;
-                    }
-                }
-            }
+            let Some(matches_value) = completed.remove(call.id.as_str()) else {
+                continue;
+            };
+            let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) else {
+                continue;
+            };
+            let Some(path) = args["path"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            reads.push((path.to_owned(), matches_value));
         }
     }
-    false
+    reads
+}
+
+fn requested_read_value<'a>(user: &str, answer: &'a str) -> Option<&'a str> {
+    static CONCISE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:answer|reply|return|output|respond)\s+(?:with\s+)?(?:only|just)\b",
+        )
+        .expect("valid concise reply pattern")
+    });
+    let value = answer.trim();
+    (value.chars().all(char::is_alphanumeric) && CONCISE.is_match(user)).then_some(value)
+}
+
+// Match a read to its result in this turn. A reply can cite the requested
+// file by name, or give just the value the user requested from it.
+fn answer_matches_requested_read(messages: &[Message], answer: &str, anchors: &[String]) -> bool {
+    let user = latest_user_content(messages).unwrap_or_default();
+    let cite_file = anchors == ["read_file"];
+    let value = requested_read_value(&user, answer);
+    if !cite_file && value.is_none() {
+        return false;
+    }
+    let mut read_paths = HashSet::new();
+    let mut supported = false;
+    for (path, matches_value) in current_reads(messages, &user, value) {
+        if cite_file && names_read_file(&user, &path) && names_read_file(answer, &path) {
+            return true;
+        }
+        if let Some(anchor) = requested_read_anchor(&user, &path) {
+            read_paths.insert(anchor);
+            supported |= matches_value;
+        }
+    }
+    supported
+        && anchors
+            .iter()
+            .all(|a| a == "read_file" || read_paths.contains(a))
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -114,8 +203,7 @@ fn finalizer_task_focus_requires_retry(
         return false;
     }
     let lower = assistant_text.to_ascii_lowercase();
-    if (anchors.as_slice() == ["read_file"]
-        && answer_names_requested_read(messages, assistant_text))
+    if answer_matches_requested_read(messages, assistant_text, &anchors)
         || lower.contains("blocked")
         || lower.contains("unproven")
         || lower.contains("cannot verify")
@@ -209,4 +297,150 @@ fn finalizer_repo_research_plan_requires_retry(
         return true;
     }
     assistant_references_missing_evidence_paths(assistant_text)
+}
+
+#[cfg(test)]
+mod requested_read_tests {
+    use super::{finalizer_task_focus_requires_retry, Message, ToolCall};
+    use hermes_core::FunctionCall;
+    use serde_json::json;
+
+    fn read(id: &str, path: &str, data: &str) -> [Message; 2] {
+        let call = ToolCall {
+            id: id.into(),
+            function: FunctionCall {
+                name: "read_file".into(),
+                arguments: json!({"path": path}).to_string(),
+            },
+            extra_content: None,
+        };
+        [
+            Message::assistant_with_tool_calls(None, vec![call]),
+            Message::tool_result_with_name(id, "read_file", json!({"result": data}).to_string()),
+        ]
+    }
+
+    fn lookup(request: &str, path: &str, data: &str) -> Vec<Message> {
+        let mut messages = vec![Message::user(request)];
+        messages.extend(read("read1", path, data));
+        messages
+    }
+
+    fn retry(messages: &[Message], reply: &str) -> bool {
+        finalizer_task_focus_requires_retry(messages, reply, 0)
+    }
+
+    #[test]
+    fn a_short_answer_needs_every_requested_file() {
+        let request = "Consult ./selection.txt and ./labels.ini with read_file. Return only the selected value.";
+        let mut messages = lookup(request, "./labels.ini", "east=\"FOREST\"\nwest=\"BLUE\"");
+        assert!(retry(&messages, "BLUE"));
+        messages.extend(read("unrelated", "./other/selection.txt", "chosen=west"));
+        assert!(retry(&messages, "BLUE"));
+        messages.extend(read("selection", "./selection.txt", "chosen=west"));
+        assert!(!retry(&messages, "BLUE"));
+        assert!(retry(&messages, "BL"));
+        assert!(retry(&messages, "MOSS"));
+        let mut repeated = messages.clone();
+        repeated.extend(read("second", "./labels.ini", "west=BLUE"));
+        assert!(!retry(&repeated, "BLUE"));
+        messages[2].content = Some(json!({"result": "west=BLUEBELL"}).to_string());
+        assert!(retry(&messages, "BLUE"));
+    }
+
+    #[test]
+    fn a_short_answer_can_be_grounded_in_the_requested_read() {
+        let prompt =
+            "Use read_file on ./stock.tsv. Which shelf holds item 71? Reply with just the code.";
+        let data = "item\tshelf\n170\tRED\n71\tAMBER\n";
+        let file = std::env::var_os("TERMINAL_CWD")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().expect("test directory"))
+            .join("stock.tsv");
+        for path in [
+            "./stock.tsv",
+            "stock.tsv",
+            &file.to_string_lossy().replace('\\', "/"),
+        ] {
+            let messages = lookup(prompt, path, data);
+            for answer in ["AMBER", " AMBER\n"] {
+                assert!(!retry(&messages, answer), "{path}: {answer:?}");
+            }
+            for answer in [
+                "RED",
+                "AM",
+                "BER",
+                "amber",
+                "AMBER RED",
+                "RAIN",
+                "It is AMBER.",
+            ] {
+                assert!(retry(&messages, answer), "{path}: {answer:?}");
+            }
+        }
+        let messages = lookup(
+            "Read /reports/key.txt and return only the value.",
+            "/reports/key.txt",
+            "0123",
+        );
+        assert!(!retry(&messages, "0123"));
+        assert!(retry(&messages, "123"));
+    }
+
+    #[test]
+    fn a_tool_result_cannot_stand_in_for_an_earlier_call() {
+        let prompt = "Use read_file on ./records.csv. Return only the code for 23.";
+        let mut messages = lookup(prompt, "./records.csv", "23,BIRCH");
+        assert!(!retry(&messages, "BIRCH"));
+        messages.swap(1, 2);
+        assert!(retry(&messages, "BIRCH"));
+        messages.swap(1, 2);
+        messages[2].role = super::MessageRole::Assistant;
+        assert!(retry(&messages, "BIRCH"));
+        messages[2].role = super::MessageRole::Tool;
+        messages[1].role = super::MessageRole::System;
+        assert!(retry(&messages, "BIRCH"));
+        for (id, path) in [("", "./records.csv"), ("ok", " ")] {
+            let mut invalid = vec![Message::user(prompt)];
+            invalid.extend(read(id, path, "23,BIRCH"));
+            assert!(retry(&invalid, "BIRCH"));
+        }
+    }
+
+    #[test]
+    fn a_short_answer_still_needs_a_matching_current_read_and_request() {
+        let prompt = "Read ./data/list.txt using read_file. Return only the colour for 27.";
+        let data = "27,BLUE\n127,BLACK";
+        let mut messages = lookup(prompt, "./data/list.txt", data);
+        assert!(!retry(&messages, "BLUE"));
+        assert!(retry(&messages, "BLACK"));
+        for path in [
+            "./other/list.txt",
+            "list.txt",
+            "./data/list.txt.bak",
+            "./Data/list.txt",
+        ] {
+            assert!(retry(&lookup(prompt, path, data), "BLUE"), "{path}");
+        }
+        for other in [
+            "Read ./data/list.txt using read_file and explain the colour for 27.",
+            "Read ./data/list.txt using read_file. Compare with my_flag. Return only the colour.",
+            "Read ./data/list.txt using read_file. Reply with just the colour for 9.",
+            "Read ./data/list.txt using read_file. Return only the common colour of 27 and 127.",
+            "Read ./data/list.txt using read_file. Return only the colour for 027.",
+        ] {
+            assert!(
+                retry(&lookup(other, "./data/list.txt", data), "BLUE"),
+                "{other}"
+            );
+        }
+        messages.push(Message::user(prompt));
+        assert!(retry(&messages, "BLUE"));
+        messages.pop();
+        messages[2].tool_call_id = Some("other".into());
+        assert!(retry(&messages, "BLUE"));
+        messages[2].tool_call_id = Some("read1".into());
+        messages[2].content = Some(json!({"error": "partial read", "result": data}).to_string());
+        assert!(retry(&messages, "BLUE"));
+    }
 }
