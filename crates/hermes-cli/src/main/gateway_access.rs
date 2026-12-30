@@ -1,29 +1,6 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn resolve_model_for_gateway(
-    config: &hermes_config::GatewayConfig,
-    default_model: &str,
-    ctx: &GatewayRuntimeContext,
-) -> String {
-    if let Some(model) = &ctx.model {
-        return match &ctx.provider {
-            Some(provider) if !model.contains(':') => format!("{provider}:{model}"),
-            Some(provider) => config.keep_settings_provider(Some(&format!("{provider}:")), model),
-            None => config.keep_settings_provider(Some(default_model), model),
-        };
-    }
-
-    if let Some(provider) = &ctx.provider {
-        if let Some((_, model_part)) = default_model.split_once(':') {
-            return format!("{}:{}", provider, model_part);
-        }
-        return format!("{}:{}", provider, default_model);
-    }
-
-    default_model.to_string()
-}
-
 #[derive(Clone)]
 struct GatewayAgentBusyControl {
     interrupt: hermes_agent::InterruptController,

@@ -197,23 +197,9 @@ fn publish_failed(err: std::io::Error) -> ConfigError {
 /// Save a global model selection without serialising the effective settings.
 /// Return the validated user settings for diagnostics about this exact edit.
 pub fn persist_model_selection(path: &Path, selection: &str) -> Result<GatewayConfig, ConfigError> {
-    persist_selection(path, |_| selection.to_owned())
-}
-
-/// Like [`persist_model_selection`], for a name as someone typed it: without a provider that is
-/// known, it stays with the provider already saved.
-pub fn persist_typed_model(path: &Path, typed: &str) -> Result<GatewayConfig, ConfigError> {
-    persist_selection(path, |root| under_saved_provider(root, typed))
-}
-
-fn persist_selection(
-    path: &Path,
-    selection: impl FnOnce(&Value) -> String,
-) -> Result<GatewayConfig, ConfigError> {
     let managed = model_policy()?;
     let result = Update::open(path).and_then(|(update, root)| {
-        let selection = selection(&root);
-        save_selection(update, root, &selection, managed.as_ref(), false)
+        save_selection(update, root, selection, managed.as_ref(), false)
     });
     // A gateway may keep a process default on a plain file error. That
     // fallback must never bypass a managed model or a changed policy.
@@ -226,24 +212,6 @@ fn persist_selection(
         ));
     }
     result
-}
-
-/// `typed` for the provider in `root`, unless it names another. A leading `:` keeps the route.
-fn under_saved_provider(root: &Value, typed: &str) -> String {
-    let typed = typed.trim();
-    let kept = match validate_user_config_value(root) {
-        Ok(saved) if !typed.starts_with(':') => {
-            saved.keep_settings_provider(saved.model.as_deref(), typed)
-        }
-        _ => return typed.to_owned(),
-    };
-    if kept == typed {
-        kept
-    } else if model::names_provider(root) {
-        format!(":{typed}")
-    } else {
-        format!(":{kept}")
-    }
 }
 
 fn save_selection(

@@ -1930,6 +1930,7 @@ mod tests {
 
     include!("tests/cron_inbox_root.rs");
     include!("tests/messaging_cloud_rule.rs");
+    include!("tests/messaging_model_choice.rs");
 
     include!("tests/uninstall.rs");
 

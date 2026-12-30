@@ -58,13 +58,6 @@ fn provider_of(block: &Mapping) -> Option<String> {
     Some(canonical_custom_provider_name(&expanded)).filter(|p| !p.is_empty())
 }
 
-/// Whether the model block has a provider setting, apart from one written in the name.
-pub(super) fn names_provider(root: &Value) -> bool {
-    root["model"].as_mapping().is_some_and(|block| {
-        provider_of(block).is_some() || model_default(block).is_some_and(|m| m.provider.is_some())
-    })
-}
-
 // A provider-only default can be completed in place when none of the other
 // model aliases supplies a name. Never overwrite an unknown container.
 fn model_slot(block: &Mapping) -> Result<(&'static str, Option<&'static str>), ConfigError> {
