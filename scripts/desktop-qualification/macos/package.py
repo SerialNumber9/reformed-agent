@@ -3,7 +3,7 @@
 import hashlib
 import plistlib
 import re
-import subprocess
+import subprocess  # nosec B404 - Native tests require direct process control
 
 APP = "Reformed Agent Desktop.app"
 BUNDLE = "dev.yungsnat.reformed-desktop"
@@ -30,7 +30,9 @@ def plan(args):
     require(bool(args.prior) == (args.case != "fresh"), "Wrong baseline for this case")
     if version(args.version) <= version(STABLE[0]):
         require(
-            args.case == "fresh" and args.version == "0.25.3" and args.sha256 == REHEARSAL[args.arch],
+            args.case == "fresh"
+            and args.version == "0.25.3"
+            and args.sha256 == REHEARSAL[args.arch],
             "Not newer than v0.25.11",
         )
     if args.case == "upgrade":
@@ -82,7 +84,7 @@ def check_copy(app, arch, expected, run):
 
 def install(home, env, arch, dmg, expected, pinned, record):
     def run(*argv):
-        return subprocess.run(
+        return subprocess.run(  # nosec B603 - Fixed system tools on the clean PATH
             argv, cwd=home, env=env, check=True, timeout=75, capture_output=True, text=True
         ).stdout.strip()
 
@@ -121,5 +123,11 @@ def assess(binaries, env, record):
         ("signature", ["codesign", "--verify", "--deep", "--strict", bundle]),
         ("gatekeeper", ["spctl", "--assess", "--type", "execute", bundle]),
     ):
-        result = subprocess.run(command, env=env, capture_output=True, timeout=65, check=False)
+        result = subprocess.run(  # nosec B603 - Fixed trust tools, verified bundle
+            command,
+            env=env,
+            capture_output=True,
+            timeout=65,
+            check=False,
+        )
         record(check, exit=result.returncode, accepted=result.returncode == 0)

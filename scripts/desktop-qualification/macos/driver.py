@@ -3,7 +3,7 @@
 import ctypes as c
 import os
 import signal
-import subprocess
+import subprocess  # nosec B404 - Native tests require direct process control
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,7 +11,9 @@ from pathlib import Path
 from native_ax import Window, bind
 from package import require
 
-pidpath = bind(c.CDLL("/usr/lib/libproc.dylib"), "proc_pidpath", c.c_int, c.c_int, c.c_void_p, c.c_uint32)
+pidpath = bind(
+    c.CDLL("/usr/lib/libproc.dylib"), "proc_pidpath", c.c_int, c.c_int, c.c_void_p, c.c_uint32
+)
 
 
 def wait(description, query, seconds=20):
@@ -31,7 +33,7 @@ def executable(pid):
 
 def identify(path, parent=None):
     # Never collect arguments or environment variables.
-    output = subprocess.run(
+    output = subprocess.run(  # nosec B603 - Fixed system process list
         ["/bin/ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,ucomm="],
         capture_output=True,
         text=True,
@@ -58,7 +60,12 @@ class Application:
         args = ["/usr/bin/open", "-n"]
         for key, value in env.items():
             args.extend(["--env", f"{key}={value}"])
-        subprocess.run([*args, binaries.parents[1]], env=env, check=True, timeout=40)
+        subprocess.run(  # nosec B603 - System launcher, installed bundle
+            [*args, binaries.parents[1]],
+            env=env,
+            check=True,
+            timeout=40,
+        )
         self.pid = wait("installed desktop process", lambda: identify(self.path))
 
     def poll(self):

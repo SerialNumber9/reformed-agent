@@ -8,7 +8,7 @@ import os
 import platform
 import signal
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 - Native tests require direct process control
 import sys
 import tempfile
 import time
@@ -31,7 +31,10 @@ START = time.monotonic()
 
 
 def record(event, **values):
-    print(json.dumps(dict(event=event, elapsed=round(time.monotonic() - START, 3), **values)), flush=True)
+    print(
+        json.dumps(dict(event=event, elapsed=round(time.monotonic() - START, 3), **values)),
+        flush=True,
+    )
 
 
 def parse():
@@ -48,7 +51,7 @@ def parse():
 def setup(args):
     require(sys.platform == "darwin" and platform.machine() == args.arch, "Wrong platform")
     require(os.getuid() != 0, "Use a disposable non-root account")
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 - System architecture check
         ["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"],
         capture_output=True,
         text=True,
@@ -183,7 +186,9 @@ def cancel(ui, home, queued):
     session = turn(ui, home, "health108")
     require(verify_interruption(ui, home, key) == session, "Stop lost the active session")
     require("collision110" not in cases(home), "Stop let the queued message run")
-    require(not any(t == "collision110" for _, _, _, t in rows(home)), "Unsent draft stored as sent")
+    require(
+        not any(t == "collision110" for _, _, _, t in rows(home)), "Unsent draft stored as sent"
+    )
     record("stop", seconds=round(elapsed, 3), queued=queued)
 
 
@@ -254,7 +259,7 @@ def rename_check(binaries, home, env):
     first, notes = sessions / "first.json", sessions / "notes.json"
     old = (digest(first), digest(notes))
     for name in ("notes", "clear"):
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 - Installed CLI, synthetic chat names
             [binaries / "reformed", "sessions", "rename", "--id", "first", "--name", name],
             env=isolated,
             cwd=home,
@@ -263,7 +268,10 @@ def rename_check(binaries, home, env):
             check=False,
         )
         if name == "notes":
-            require(result.returncode > 0 and (digest(first), digest(notes)) == old, "Collision lost a chat")
+            require(
+                result.returncode > 0 and (digest(first), digest(notes)) == old,
+                "Collision lost a chat",
+            )
         else:
             result.check_returncode()
             require(
@@ -278,7 +286,11 @@ def provider(home, env):
     from driver import wait
 
     fixture = Path(__file__).resolve().parents[1] / "fixture.py"
-    service = subprocess.Popen([sys.executable, "-I", "-B", fixture, home, "24"], env=env, cwd=home)
+    service = subprocess.Popen(  # nosec B603 - Isolated Python runs the local fixture
+        [sys.executable, "-I", "-B", fixture, home, "24"],
+        env=env,
+        cwd=home,
+    )
     try:
         wait("loopback fixture", lambda: (home / "ready").is_file(), 8)
         yield
@@ -289,13 +301,36 @@ def provider(home, env):
         service.wait(timeout=6)
 
 
+def verify_history(home, config, settings, saved, prior):
+    require(digest(config) == settings and rows(home)[: len(saved)] == saved, "Stored data changed")
+    db = (home / "demo/sessions.db").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(db, uri=True)) as con:
+        require(con.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Damaged database")
+    expected = (["upgrade101", "return102"] if prior else ["fresh103"]) + [
+        "refuse107",
+        "refuse107",
+        "allow106",
+        "allow106",
+        "repeat111",
+        "repeat111",
+        "cancel104",
+        "health108",
+        "reconnect105",
+        "restart109",
+    ]
+    require(cases(home) == expected, "Unexpected, reordered or repeated request")
+    record("persisted", config_sha256=settings, requests=collections.Counter(expected))
+
+
 def exercise(args, home, env, prior):
     from driver import desktop
 
     config = home / "demo/config.yaml"
     settings = digest(config)
     saved = baseline_run(args, prior, env, home) if prior else []
-    current = install(home, env, args.arch, args.candidate.absolute(), args.version, args.sha256, record)
+    current = install(
+        home, env, args.arch, args.candidate.absolute(), args.version, args.sha256, record
+    )
     try:
         require(rows(home) == saved and digest(config) == settings, "Install changed user data")
         with desktop(current, env, record) as (ui, app):
@@ -306,26 +341,9 @@ def exercise(args, home, env, prior):
             approvals(ui, home)
             cancel(ui, home, version(args.version) > version(STABLE[0]))
             reconnect(ui, app, home)
-        require(digest(config) == settings and rows(home)[: len(saved)] == saved, "Stored data changed")
-        db = (home / "demo/sessions.db").as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(db, uri=True)) as con:
-            require(con.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Damaged database")
-        expected = (["upgrade101", "return102"] if prior else ["fresh103"]) + [
-            "refuse107",
-            "refuse107",
-            "allow106",
-            "allow106",
-            "repeat111",
-            "repeat111",
-            "cancel104",
-            "health108",
-            "reconnect105",
-            "restart109",
-        ]
-        require(cases(home) == expected, "Unexpected, reordered or repeated request")
-        record("persisted", config_sha256=settings, requests=collections.Counter(expected))
+        verify_history(home, config, settings, saved, prior)
         for name in EXECUTABLES:
-            reported = subprocess.run(
+            reported = subprocess.run(  # nosec B603 - Verified binary, fixed option
                 [current / name, "--version"],
                 env=env,
                 cwd=home,
@@ -351,7 +369,9 @@ def main():
 
     signal.signal(signal.SIGALRM, deadline)
     signal.alarm(720)
-    record("start", case=args.case, arch=args.arch, version=args.version, macOS=platform.mac_ver()[0])
+    record(
+        "start", case=args.case, arch=args.arch, version=args.version, macOS=platform.mac_ver()[0]
+    )
     verify_dmg(args.candidate, args.sha256)
     if prior:
         verify_dmg(args.prior, prior[1])

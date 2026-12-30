@@ -18,6 +18,64 @@ def write(name, row):
         print(json.dumps(row, sort_keys=True), file=fp, flush=True)
 
 
+def fixture_case(msgs):
+    users = [x["content"] for x in msgs if x.get("role") == "user"]
+    raw = users[-1] if users else ""
+    if isinstance(raw, list):
+        raw = " ".join(x.get("text", "") for x in raw if isinstance(x, dict))
+    markers = [
+        "upgrade101",
+        "return102",
+        "fresh103",
+        "cancel104",
+        "reconnect105",
+        "allow106",
+        "refuse107",
+        "health108",
+        "restart109",
+        "collision110",
+        "repeat111",
+    ]
+    return next((x for x in markers if x in raw.lower()), "unknown")
+
+
+def tool_reply(key, message):
+    text = str(message.get("content", "")).lower()
+    denials = ["denied", "refused", "approval", "rejected", "not allowed", "not approved"]
+    outcome = "denied" if any(word in text for word in denials) else "reported"
+    write(
+        "outcomes.jsonl",
+        {"case": key, "outcome": outcome, "marker": ("marker" in text), "at": time.time()},
+    )
+    return outcome + " " + key
+
+
+def assistant_reply(key, msgs, ref):
+    out = {"role": "assistant", "content": "Checked " + key}
+    finish = "stop"
+    followup = msgs and msgs[-1].get("role") == "tool"
+    if followup:
+        out["content"] = tool_reply(key, msgs[-1])
+    elif key in ["allow106", "refuse107", "repeat111"]:
+        if sys.platform == "win32":
+            cmd = (base / "request.txt").read_text(encoding="ascii")
+        else:
+            dest = base / "demo" / "permission-test.txt"
+            if dest.is_symlink() or not dest.is_file():
+                return None
+            cmd = "chmod 777 " + shlex.quote(str(dest))
+        out.pop("content")
+        out["tool_calls"] = [
+            {
+                "id": "call_" + ref,
+                "type": "function",
+                "function": {"name": "terminal", "arguments": json.dumps({"command": cmd})},
+            }
+        ]
+        finish = "tool_calls"
+    return out, finish
+
+
 class Service(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -39,30 +97,42 @@ class Service(BaseHTTPRequestHandler):
             }
         )
 
-    def do_POST(self):
-        length = int(self.headers.get("content-length") or 0)
-        if not 0 < length < 4000000:
-            return self.send_error(400)
-        packet = json.loads(self.rfile.read(length))
-        msgs = packet.get("messages", [])
-        users = [x["content"] for x in msgs if x.get("role") == "user"]
-        raw = users[-1] if users else ""
-        if isinstance(raw, list):
-            raw = " ".join(x.get("text", "") for x in raw if isinstance(x, dict))
-        markers = [
-            "upgrade101",
-            "return102",
-            "fresh103",
-            "cancel104",
-            "reconnect105",
-            "allow106",
-            "refuse107",
-            "health108",
-            "restart109",
-            "collision110",
-            "repeat111",
-        ]
-        key = next((x for x in markers if x in raw.lower()), "unknown")
+    def send_stream(self, head, out, finish, key, slow):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def event(delta, why):
+            chunk = dict(
+                head,
+                object="chat.completion.chunk",
+                choices=[{"index": 0, "delta": delta, "finish_reason": why}],
+            )
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            self.wfile.flush()
+
+        if finish == "tool_calls":
+            out["tool_calls"][0]["index"] = 0
+        if slow:
+            event({"role": "assistant", "content": "Working " + key + " "}, None)
+            time.sleep(delay)
+            out.pop("role", None)
+        event(out, None)
+        event({}, finish)
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def send_completion(self, head, out, finish, slow):
+        if slow:
+            time.sleep(delay)
+        self.output(
+            dict(
+                head,
+                object="chat.completion",
+                choices=[{"index": 0, "message": out, "finish_reason": finish}],
+            )
+        )
+
+    def record_request(self, key, packet, msgs):
         row = {
             "case": key,
             "endpoint": self.path,
@@ -73,78 +143,27 @@ class Service(BaseHTTPRequestHandler):
             "roles": [x.get("role") for x in msgs],
         }
         write("requests.jsonl", row)
+
+    def do_POST(self):
+        length = int(self.headers.get("content-length") or 0)
+        if not 0 < length < 4000000:
+            return self.send_error(400)
+        packet = json.loads(self.rfile.read(length))
+        msgs = packet.get("messages", [])
+        key = fixture_case(msgs)
+        self.record_request(key, packet, msgs)
         ref = uuid.uuid4().hex[:15]
-        out = {"role": "assistant", "content": "Checked " + key}
-        finish = "stop"
-        followup = msgs and msgs[-1].get("role") == "tool"
-        if followup:
-            text = str(msgs[-1].get("content", "")).lower()
-            outcome = (
-                "denied"
-                if any(
-                    w in text
-                    for w in ["denied", "refused", "approval", "rejected", "not allowed", "not approved"]
-                )
-                else "reported"
-            )
-            write(
-                "outcomes.jsonl",
-                {"case": key, "outcome": outcome, "marker": ("marker" in text), "at": time.time()},
-            )
-            out["content"] = outcome + " " + key
-        elif key in ["allow106", "refuse107", "repeat111"]:
-            if sys.platform == "win32":
-                cmd = (base / "request.txt").read_text(encoding="ascii")
-            else:
-                dest = base / "demo" / "permission-test.txt"
-                if dest.is_symlink() or not dest.is_file():
-                    return self.send_error(400)
-                cmd = "chmod 777 " + shlex.quote(str(dest))
-            out.pop("content")
-            out["tool_calls"] = [
-                {
-                    "id": "call_" + ref,
-                    "type": "function",
-                    "function": {"name": "terminal", "arguments": json.dumps({"command": cmd})},
-                }
-            ]
-            finish = "tool_calls"
+        reply = assistant_reply(key, msgs, ref)
+        if reply is None:
+            return self.send_error(400)
+        out, finish = reply
         slow = key in ["cancel104", "reconnect105"]
         try:
             head = {"id": "chatcmpl-" + ref, "model": "fixture", "created": int(time.time())}
             if packet.get("stream"):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.end_headers()
-
-                def event(delta, why):
-                    chunk = dict(
-                        head,
-                        object="chat.completion.chunk",
-                        choices=[{"index": 0, "delta": delta, "finish_reason": why}],
-                    )
-                    self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
-                    self.wfile.flush()
-
-                if finish == "tool_calls":
-                    out["tool_calls"][0]["index"] = 0
-                if slow:
-                    event({"role": "assistant", "content": "Working " + key + " "}, None)
-                    time.sleep(delay)
-                    out.pop("role", None)
-                event(out, None)
-                event({}, finish)
-                self.wfile.write(b"data: [DONE]\n\n")
+                self.send_stream(head, out, finish, key, slow)
             else:
-                if slow:
-                    time.sleep(delay)
-                self.output(
-                    dict(
-                        head,
-                        object="chat.completion",
-                        choices=[{"index": 0, "message": out, "finish_reason": finish}],
-                    )
-                )
+                self.send_completion(head, out, finish, slow)
         except (BrokenPipeError, ConnectionResetError, OSError):
             write("closed.jsonl", {"case": key, "at": time.time()})
         finally:

@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sqlite3
-import subprocess as sp
+import subprocess as sp  # nosec B404 - Native tests require direct process control
 import sys
 import tempfile
 import time
@@ -41,14 +41,7 @@ def fixture(root):
     (root / "request.txt").write_text(command, encoding="ascii")
 
 
-def verify(root, case):
-    rows = [json.loads(s) for s in (root / "requests.jsonl").read_text().splitlines()]
-    expected = (
-        {"upgrade101": 1, "return102": 1}
-        if case == "upgrade"
-        else {"fresh103": 1, **CASES[case]}
-    )
-    require(len(rows) == sum(expected.values()), "Unexpected provider request count")
+def saved_replies(root, expected):
     with closing(
         sqlite3.connect((root / "demo/sessions.db").as_uri() + "?mode=ro", uri=True)
     ) as db:
@@ -63,27 +56,41 @@ def verify(root, case):
     replies = [s or "" for _, role, s in messages if role == "assistant"]
     require(users == list(expected), "Lost, replayed or unexpected user message")
     require(len({sid for sid, _, _ in messages}) == 1, "Chat identity changed")
-    for key, count in expected.items():
-        calls = [r for r in rows if r["case"] == key]
+    return replies
+
+
+def verify_reply(rows, replies, key, count):
+    calls = [r for r in rows if r["case"] == key]
+    require(
+        len(calls) == count and calls[0]["stream"],
+        "Wrong request count or no stream for " + key,
+    )
+    if count == 2:
         require(
-            len(calls) == count and calls[0]["stream"],
-            "Wrong request count or no stream for " + key,
+            "terminal" in calls[0]["tools"] and calls[1]["roles"][-1] == "tool",
+            "No tool result",
         )
-        if count == 2:
-            require(
-                "terminal" in calls[0]["tools"] and calls[1]["roles"][-1] == "tool",
-                "No tool result",
-            )
-            require(
-                sum(s.endswith(" " + key) for s in replies) == 1,
-                "Missing tool reply for " + key,
-            )
-        else:
-            wanted = 0 if key in ("cancel104", "reconnect105") else 1
-            require(
-                sum(("Checked " + key) in s for s in replies) == wanted,
-                "Unexpected final reply for " + key,
-            )
+        require(
+            sum(s.endswith(" " + key) for s in replies) == 1,
+            "Missing tool reply for " + key,
+        )
+    else:
+        wanted = 0 if key in ("cancel104", "reconnect105") else 1
+        require(
+            sum(("Checked " + key) in s for s in replies) == wanted,
+            "Unexpected final reply for " + key,
+        )
+
+
+def verify(root, case):
+    rows = [json.loads(s) for s in (root / "requests.jsonl").read_text().splitlines()]
+    expected = (
+        {"upgrade101": 1, "return102": 1} if case == "upgrade" else {"fresh103": 1, **CASES[case]}
+    )
+    require(len(rows) == sum(expected.values()), "Unexpected provider request count")
+    replies = saved_replies(root, expected)
+    for key, count in expected.items():
+        verify_reply(rows, replies, key, count)
     if case == "approval":
         require(
             (root / "tmp/mark.txt").read_text().splitlines() == ["marker"],
@@ -139,9 +146,7 @@ TRUSTED = {
 
 def trusted():
     for key, value in TRUSTED.items():
-        require(
-            os.environ.get(key) == value, "Require a trusted hosted Windows dispatch"
-        )
+        require(os.environ.get(key) == value, "Require a trusted hosted Windows dispatch")
 
 
 def preflight():
@@ -164,14 +169,11 @@ def preflight():
 
 def checked_msi(path, expected):
     require(
-        path.parent.parent.name == "desktop-input"
-        and path.parent.name in ("candidate", "old"),
+        path.parent.parent.name == "desktop-input" and path.parent.name in ("candidate", "old"),
         "Wrong source",
     )
     require(
-        path.name == NAME
-        and re.fullmatch("[0-9A-F]{64}", expected)
-        and sha(path) == expected,
+        path.name == NAME and re.fullmatch("[0-9A-F]{64}", expected) and sha(path) == expected,
         "Installer name or content digest mismatch",
     )
 
@@ -180,7 +182,7 @@ def installed(version, root, env):
     require(registered() == [version], "Unexpected registration after installation")
     results = {}
     for binary in (APP, ENGINE):
-        proc = sp.run(
+        proc = sp.run(  # nosec B603 - Installed binaries, fixed version argument
             [binary, "--version"],
             env=env,
             cwd=root,
@@ -208,7 +210,7 @@ def installed(version, root, env):
 def install(path, expected, version, root, env):
     checked_msi(path, expected)
     exe = Path(os.environ["SYSTEMROOT"]) / "System32/msiexec.exe"
-    proc = sp.run(
+    proc = sp.run(  # nosec B603 - System MSI installer and verified package
         [
             exe,
             "/i",
@@ -231,9 +233,7 @@ def install(path, expected, version, root, env):
 
 def chat_receipt(root):
     profile = root / "demo"
-    with closing(
-        sqlite3.connect((profile / "sessions.db").as_uri() + "?mode=ro", uri=True)
-    ) as db:
+    with closing(sqlite3.connect((profile / "sessions.db").as_uri() + "?mode=ro", uri=True)) as db:
         require(
             db.execute("pragma integrity_check").fetchall() == [("ok",)],
             "SQLite integrity",
@@ -245,14 +245,12 @@ def chat_receipt(root):
             "Real prior conversation required",
         )
         rows = [
-            db.execute("select * from " + table + " order by id").fetchall()
-            for table in ("sessions", "messages")
+            db.execute("select * from sessions order by id").fetchall(),
+            db.execute("select * from messages order by id").fetchall(),
         ]
     require(len(rows[0]) == 1, "Unexpected number of old sessions")
     receipt = {
-        "saved rows": hashlib.sha256(
-            json.dumps(rows, default=bytes.hex).encode()
-        ).hexdigest(),
+        "saved rows": hashlib.sha256(json.dumps(rows, default=bytes.hex).encode()).hexdigest(),
         "config": sha(profile / "config.yaml"),
     }
     print("Preservation", receipt)
@@ -281,7 +279,7 @@ def rename_checks(root, env):
         ("../overwrite", "plain file name"),
         ("clear", "Session renamed"),
     ]:
-        p = sp.run(
+        p = sp.run(  # nosec B603 - Installed CLI, synthetic session names
             [ENGINE, "sessions", "rename", "--id", "first", "--name", name],
             env=env,
             cwd=root,
@@ -321,9 +319,7 @@ def run_hosted(mode):
         result = supervise("chat")
     installed(V1, root, env)
     rename_checks(root, env)
-    statuses = [result] + [
-        supervise(test) for test in ("approval", "cancel", "reconnect")
-    ]
+    statuses = [result] + [supervise(test) for test in ("approval", "cancel", "reconnect")]
     require(not any(statuses), "At least one installed UI test failed")
     print("PASS", mode, "v" + V1, "MSI SHA256", expected)
 
@@ -334,12 +330,15 @@ def desktop(root, case, opts):
     startup.dwFlags = sp.STARTF_USESHOWWINDOW
     startup.wShowWindow = 4  # SW_SHOWNOACTIVATE
     with (root / (case + "-app.log")).open("xb") as log:
-        app = sp.Popen(args, startupinfo=startup, stdout=log, stderr=sp.STDOUT, **opts)
-    ps = (
-        Path(os.environ["SYSTEMROOT"])
-        / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    )
-    sp.run(
+        app = sp.Popen(  # nosec B603 - Installed desktop, fixed arguments
+            args,
+            startupinfo=startup,
+            stdout=log,
+            stderr=sp.STDOUT,
+            **opts,
+        )
+    ps = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    sp.run(  # nosec B603 - System PowerShell and this checkout's UI test
         [
             ps,
             "-NoProfile",
@@ -356,19 +355,37 @@ def desktop(root, case, opts):
     require(app.wait(timeout=12) == 0, "Desktop did not close cleanly")
 
 
+def upgrade_desktop(root, opts):
+    candidate, digest = json.loads(sys.stdin.readline())
+    desktop(root, "legacy", opts)
+    before = chat_receipt(root)
+    require(
+        registered() == [OLD] and Path(candidate).parent.name == "candidate",
+        "Invalid upgrade source",
+    )
+    install(Path(candidate), digest, V1, root, os.environ)
+    require(
+        before == chat_receipt(root),
+        "Upgrade changed the conversation or config",
+    )
+    desktop(root, "migrated", opts)
+    require(
+        before["config"] == sha(root / "demo/config.yaml"),
+        "Reopen changed model settings",
+    )
+
+
 def worker(case):
     require(sys.stdin.readline() == "assigned\n", "No supervisor")
     trusted()
     for key in TRUSTED:
         del os.environ[key]
     root = Path.cwd()
-    require(
-        root.parent == HERE and root.name.startswith(case + "-"), "Not a disposable run"
-    )
+    require(root.parent == HERE and root.name.startswith(case + "-"), "Not a disposable run")
     fixture(root)
     opts = {"stdin": sp.DEVNULL, "creationflags": sp.CREATE_NO_WINDOW}
     with (root / "fixture.log").open("xb") as log:
-        model = sp.Popen(
+        model = sp.Popen(  # nosec B603 - Isolated Python runs the local fixture
             [sys.executable, "-B", "-I", SERVICE, root, "12"],
             stdout=log,
             stderr=sp.STDOUT,
@@ -383,23 +400,7 @@ def worker(case):
         time.sleep(0.1)
     try:
         if case == "upgrade":
-            candidate, digest = json.loads(sys.stdin.readline())
-            desktop(root, "legacy", opts)
-            before = chat_receipt(root)
-            require(
-                registered() == [OLD] and Path(candidate).parent.name == "candidate",
-                "Invalid upgrade source",
-            )
-            install(Path(candidate), digest, V1, root, os.environ)
-            require(
-                before == chat_receipt(root),
-                "Upgrade changed the conversation or config",
-            )
-            desktop(root, "migrated", opts)
-            require(
-                before["config"] == sha(root / "demo/config.yaml"),
-                "Reopen changed model settings",
-            )
+            upgrade_desktop(root, opts)
         else:
             desktop(root, case, opts)
         require(model.poll() is None, "Fixture exited early")
@@ -409,24 +410,16 @@ def worker(case):
         model.wait(timeout=4)
 
 
+def inherited_env():
+    system = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMDATA")
+    programs = ("PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES")
+    machine = ("PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS", "USERNAME")
+    keep = system + programs + machine
+    return {name: os.environ[name] for name in keep if name in os.environ}
+
+
 def private_env(root):
-    keep = (
-        "SYSTEMROOT",
-        "SYSTEMDRIVE",
-        "WINDIR",
-        "COMSPEC",
-        "PATHEXT",
-        "PROGRAMDATA",
-        "PROGRAMFILES",
-        "PROGRAMFILES(X86)",
-        "PROGRAMW6432",
-        "COMMONPROGRAMFILES",
-        "PROCESSOR_ARCHITECTURE",
-        "NUMBER_OF_PROCESSORS",
-        "OS",
-        "USERNAME",
-    )
-    env = {name: os.environ[name] for name in keep if name in os.environ}
+    env = inherited_env()
     system = Path(env["SYSTEMROOT"]) / "System32"
     git = Path(env["PROGRAMFILES"]) / "Git"
     require((git / "bin/sh.exe").is_file(), "Git shell unavailable")
@@ -486,6 +479,25 @@ class Limits(c.Structure):
     ]
 
 
+def worker_result(root, case, proc):
+    for line in (root / "test.log").read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith(
+            (
+                "PASS ",
+                "Preservation ",
+                "Installed ",
+                "MSI ",
+                "RuntimeError:",
+                "Timed out during ",
+            )
+        ) or re.match(r"^20\d\d-", line):
+            print(line[:330])
+        elif "Managed policy denied submission" in line:
+            print("Managed policy denied submission. No exception or ACL changes attempted.")
+    print(case, "exit", proc.returncode, flush=True)
+    return proc.returncode
+
+
 def supervise(case, package=None):
     trusted()
     root = Path(tempfile.mkdtemp(dir=HERE, prefix=case + "-"))
@@ -498,12 +510,10 @@ def supervise(case, package=None):
     proc = None
     try:
         limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not kernel.SetInformationJobObject(
-            job, 9, c.byref(limits), c.sizeof(limits)
-        ):
+        if not kernel.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits)):
             raise c.WinError(c.get_last_error())
         with (root / "test.log").open("xb") as output:
-            proc = sp.Popen(
+            proc = sp.Popen(  # nosec B603 - Isolated Python runs this test worker
                 [
                     sys.executable,
                     "-B",
@@ -529,33 +539,12 @@ def supervise(case, package=None):
         if proc and proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
-    for line in (
-        (root / "test.log").read_text(encoding="utf-8", errors="replace").splitlines()
-    ):
-        if line.startswith(
-            (
-                "PASS ",
-                "Preservation ",
-                "Installed ",
-                "MSI ",
-                "RuntimeError:",
-                "Timed out during ",
-            )
-        ) or re.match(r"^20\d\d-", line):
-            print(line[:330])
-        elif "Managed policy denied submission" in line:
-            print(
-                "Managed policy denied submission. No exception or ACL changes attempted."
-            )
-    print(case, "exit", proc.returncode, flush=True)
-    return proc.returncode
+    return worker_result(root, case, proc)
 
 
 if __name__ == "__main__":
     require(
-        sys.platform == "win32"
-        and c.sizeof(c.c_void_p) == 8
-        and sys.version_info >= (3, 11),
+        sys.platform == "win32" and c.sizeof(c.c_void_p) == 8 and sys.version_info >= (3, 11),
         "Use Python 3.11 or newer on 64-bit Windows",
     )
     if sys.argv[1:2] == ["--worker"]:

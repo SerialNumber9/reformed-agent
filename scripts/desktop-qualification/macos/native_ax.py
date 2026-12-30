@@ -124,6 +124,18 @@ class Window:
         windows = self.app.children("AXWindows")
         return next((w for w in windows if "Reformed" in w.text("AXTitle")), None)
 
+    @staticmethod
+    def matches(item, label, partial, enabled, identifier):
+        if enabled and not item.enabled():
+            return False
+        if identifier and item.text("AXDOMIdentifier") == identifier:
+            return True
+        for attr in ("AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue"):
+            value = item.text(attr)
+            if (partial and label in value) or value == label:
+                return True
+        return False
+
     def find(self, roles, label="", partial=False, enabled=False, identifier=""):
         current = self.window()
         nodes = [current] if current else []
@@ -131,13 +143,8 @@ class Window:
             if i > 1500:
                 raise RuntimeError("Unexpected AX tree size")
             role = item.text("AXRole")
-            if role in roles and (not enabled or item.enabled()):
-                if identifier and item.text("AXDOMIdentifier") == identifier:
-                    return item
-                for attr in ("AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue"):
-                    value = item.text(attr)
-                    if (partial and label in value) or value == label:
-                        return item
+            if role in roles and self.matches(item, label, partial, enabled, identifier):
+                return item
             if role not in ("AXButton", "AXStaticText", "AXTextField", "AXTextArea"):
                 nodes.extend(item.children())
         return None
