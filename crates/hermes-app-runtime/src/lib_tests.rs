@@ -1094,6 +1094,10 @@ mod tests {
             (Some("ollama:qwen3:8b"), "mistral:7b", "ollama:mistral:7b"),
             (Some("ollama:qwen3:8b"), "openai:gpt-4o", "openai:gpt-4o"),
             (Some("ollama:qwen3:8b"), "list", "normalised list"),
+            (Some("ollama:qwen3:8b"), "qwen", "ollama:qwen"),
+            (Some("ollama:qwen3:8b"), "mistral", "ollama:mistral"),
+            (Some("ollama:qwen3:8b"), "solar", "ollama:solar"),
+            (Some("ollama:qwen3:8b"), "auto", "ollama:auto"),
             (Some("gpt-5.5"), "gpt-4o", "normalised gpt-4o"),
             (None, "gpt-4o", "normalised gpt-4o"),
         ] {
@@ -1106,6 +1110,11 @@ mod tests {
             std::env::set_var("HERMES_INFERENCE_MODEL", typed);
             assert_eq!(resolve(None), expected, "{typed}");
         }
+        // A command that explains a provider's name still does.
+        let explain = |_: &str| Err(AgentError::Config("a provider, not a model".into()));
+        let explained =
+            resolve_cli_chat_provider_model_with(Some("openai:x"), Some("nous"), None, explain);
+        assert!(explained.unwrap_err().to_string().contains("not a model"));
     }
 
     #[test]

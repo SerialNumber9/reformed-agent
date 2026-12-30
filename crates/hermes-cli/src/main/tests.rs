@@ -519,10 +519,24 @@ mod tests {
         )
         .expect("write config");
         let cli = cli_for_temp_state_root(tmp.path());
-        for typed in ["llama3.2", "llama3:8b", "mistral:7b"] {
-            run_model(cli.clone(), Some(typed.to_string()))
-                .await
-                .expect("save the model");
+        for (command, typed) in [
+            ("model", "llama3.2"),
+            ("model", "llama3:8b"),
+            ("model", "mistral:7b"),
+            ("model", "qwen"),
+            ("model", "auto"),
+            ("config", "qwen"),
+            ("config", "mistral"),
+        ] {
+            let typed = typed.to_string();
+            match command {
+                "model" => run_model(cli.clone(), Some(typed.clone())).await,
+                _ => {
+                    let (action, key) = ("set".to_string(), "model".to_string());
+                    run_config(cli.clone(), Some(action), Some(key), Some(typed.clone()))
+                }
+            }
+            .expect("save the model");
             let raw = std::fs::read_to_string(&cfg_path).expect("read config");
             assert!(raw.contains(base_url), "{raw}");
             let cfg = load_user_config_file(&cfg_path).expect("load config");

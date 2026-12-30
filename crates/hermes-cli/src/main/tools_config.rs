@@ -320,7 +320,7 @@ fn run_config(
                 .as_ref()
                 .map(PathBuf::from)
                 .unwrap_or_else(hermes_home);
-            let kept = config.keep_settings_provider(config.model.as_deref(), &value);
+            let kept = config.keep_startup_provider(config.model.as_deref(), &value);
             if key.trim() == "model" && kept != value {
                 let cfg_path = base.join("config.yaml");
                 hermes_config::persist_model_selection(&cfg_path, &kept)

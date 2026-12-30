@@ -3,7 +3,11 @@
 
 fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
     if let Some(ref model) = cli.model {
-        config.model = Some(config.keep_settings_provider(config.model.as_deref(), model));
+        let settings = config.model.as_deref();
+        config.model = Some(match cli.provider {
+            Some(_) => config.keep_settings_provider(settings, model),
+            None => config.keep_startup_provider(settings, model),
+        });
     }
     if let Some(ref personality) = cli.personality {
         config.personality = Some(personality.clone());

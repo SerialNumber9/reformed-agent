@@ -1071,3 +1071,56 @@ fn hermes_model_keeps_the_provider_in_the_settings() {
         assert_eq!(model.as_deref(), Some(expected), "{user}{managed}{typed}");
     }
 }
+
+#[test]
+fn hermes_model_can_share_its_name_with_a_provider() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let nous = "llm_providers: {nous: {model: hermes-4}}\n";
+    for (settings, key, typed, expected) in [
+        ("", None, "qwen", "ollama:qwen"),
+        ("", None, "mistral", "ollama:mistral"),
+        ("", None, "auto", "ollama:auto"),
+        // At start-up a provider's name stands for the model in its entry.
+        (nous, None, "nous", "nous:hermes-4"),
+    ] {
+        assert_env_model(settings, key, typed, expected);
+    }
+}
+
+#[test]
+fn an_entry_without_an_address_leaves_a_local_tag_with_the_settings() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let own = "llm_providers: {qwen: {base_url: 'https://qwen.invalid/v1'}}\n";
+    let blank = "llm_providers: {qwen: {base_url: ' '}}\n";
+    for (settings, key, typed, expected) in [
+        // The key makes an entry in memory.
+        ("", Some("made-up"), "qwen:7b", "ollama:qwen:7b"),
+        ("", Some("made-up"), "qwen:latest", "ollama:qwen:latest"),
+        ("", Some("made-up"), "qwen:qwen-max", "qwen:qwen-max"),
+        (blank, None, "qwen:7b", "ollama:qwen:7b"),
+        (own, None, "qwen:7b", "qwen:7b"),
+        (own, Some("made-up"), "qwen:7b", "qwen:7b"),
+    ] {
+        assert_env_model(settings, key, typed, expected);
+    }
+}
+
+/// `HERMES_MODEL=typed` with Ollama and `settings` in the profile gives `expected`.
+fn assert_env_model(settings: &str, key: Option<&str>, typed: &str, expected: &str) {
+    let home = tempfile::tempdir().unwrap();
+    let text = format!("model: ollama:qwen3:8b\n{settings}");
+    std::fs::write(home.path().join("config.yaml"), text).unwrap();
+    clear_managed_scope_test_env();
+    set_test_env("HERMES_HOME", home.path());
+    set_test_env("HERMES_MANAGED_DIR", home.path().join("no-policy"));
+    set_test_env("HERMES_MODEL", typed);
+    if let Some(key) = key {
+        set_test_env("DASHSCOPE_API_KEY", key);
+    }
+    let loaded = load_config(Some(home.path().to_string_lossy().as_ref()));
+    remove_test_env("DASHSCOPE_API_KEY");
+    clear_managed_scope_test_env();
+
+    let model = loaded.unwrap().model;
+    assert_eq!(model.as_deref(), Some(expected), "{settings}{typed}");
+}

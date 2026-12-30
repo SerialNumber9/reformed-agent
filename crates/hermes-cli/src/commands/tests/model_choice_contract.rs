@@ -18,6 +18,8 @@ async fn model_commands_keep_the_provider_in_use() {
         ("ollama:qwen3:8b", "mistral:7b", "ollama:mistral:7b"),
         ("ollama:qwen3:8b", "openai:gpt-4o", "openai:gpt-4o"),
         ("openai:gpt-5.5", "llama4:scout", "openai:llama4:scout"),
+        ("ollama:qwen3:8b", "qwen", "ollama:qwen"),
+        ("ollama:qwen3:8b", "auto", "ollama:auto"),
     ] {
         app.current_model = current.into();
         let report = command_output(&mut app, "/model", &["explain", typed]).await;
@@ -33,6 +35,11 @@ async fn model_commands_keep_the_provider_in_use() {
         let saved = hermes_config::load_user_config_file(&path).unwrap();
         assert_eq!(saved.model.as_deref(), Some(expected));
     }
+
+    // `/model mistral` lists that provider's models, so only `/config` takes the name.
+    app.current_model = "ollama:qwen3:8b".into();
+    command_output(&mut app, "/config", &["set", "model", "mistral"]).await;
+    assert_eq!(app.current_model, "ollama:mistral");
 
     // `--provider` has already chosen for the name.
     app.current_model = "ollama:qwen3:8b".into();

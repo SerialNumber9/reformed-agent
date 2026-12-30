@@ -2278,7 +2278,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 
     // The managed settings can name a provider too, so this waits for them.
     if let Some(typed) = env_model {
-        config.model = Some(config.keep_settings_provider(settings_model.as_deref(), &typed));
+        config.model = Some(config.keep_startup_provider(settings_model.as_deref(), &typed));
     }
 
     config

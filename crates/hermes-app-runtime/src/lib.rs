@@ -384,6 +384,11 @@ pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
         }
     }
     if provider_override.is_none() {
+        let split = hermes_core::providers::split_qualified_provider_model;
+        if split(&current_model, configured_providers, None).is_none() {
+            // This explains a name such as `anthropic`, which a command may not take.
+            normalize_provider_model(&current_model)?;
+        }
         current_model = config.keep_settings_provider(config.model.as_deref(), &current_model);
     }
     if let Some(provider) = provider_override.as_deref() {

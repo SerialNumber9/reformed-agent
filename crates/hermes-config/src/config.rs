@@ -794,13 +794,51 @@ impl GatewayConfig {
     /// [`keep_settings_provider`](hermes_core::providers::keep_settings_provider)
     /// with the providers in this configuration.
     pub fn keep_settings_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
-        let providers: Vec<&String> = self.llm_providers.keys().collect();
+        // An API key in the environment makes an entry for a built-in provider. Only an
+        // address there says that a name such as `qwen:7b` is meant for that provider.
+        let has_address = |entry: &LlmProviderConfig| {
+            let base_url = entry.base_url.as_deref();
+            base_url.is_some_and(|url| !url.trim().is_empty())
+        };
+        let entries = self.llm_providers.iter();
+        let providers: Vec<&String> = entries
+            .filter(|(name, entry)| {
+                has_address(entry) || !hermes_core::providers::is_known_provider(name)
+            })
+            .map(|(name, _)| name)
+            .collect();
         hermes_core::providers::keep_settings_provider(
             settings_model.unwrap_or_default(),
             typed,
             &providers,
             |provider| self.is_local_or_custom_provider(provider),
         )
+    }
+
+    /// Like [`Self::keep_settings_provider`], for a model that a chat can start with: there the
+    /// name of an `llm_providers` entry stands for the model in that entry.
+    pub fn keep_startup_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
+        let kept = self.keep_settings_provider(settings_model, typed);
+        if kept == typed {
+            return kept;
+        }
+        self.provider_default_model(typed).unwrap_or(kept)
+    }
+
+    /// The `provider:model` in the `llm_providers` entry that `name` names, if it has a model.
+    pub fn provider_default_model(&self, name: &str) -> Option<String> {
+        let (provider, entry) = self
+            .llm_providers
+            .iter()
+            .find(|(provider, _)| provider.eq_ignore_ascii_case(name.trim()))?;
+        let model = entry.model.as_deref()?.trim();
+        if model.is_empty() || model.eq_ignore_ascii_case(provider) {
+            None
+        } else if model.contains(':') {
+            Some(model.to_string())
+        } else {
+            Some(format!("{provider}:{model}"))
+        }
     }
 
     /// Whether `provider` is a local server or an address of the user's own, so no

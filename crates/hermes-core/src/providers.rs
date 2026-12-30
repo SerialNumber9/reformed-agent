@@ -272,7 +272,8 @@ pub fn split_qualified_provider_model<'a, S: AsRef<str>>(
 /// `typed` under the provider that `settings_model` names.
 ///
 /// `typed` comes back unchanged when `settings_model` names no provider, and when
-/// `typed` is empty, is `settings_model`, names a provider or asks for a list.
+/// `typed` is empty, is `settings_model`, starts with a provider or asks for a list. A
+/// provider's name alone, such as `qwen`, is a model name here.
 pub fn keep_settings_provider<S: AsRef<str>>(
     settings_model: &str,
     typed: &str,
@@ -287,8 +288,7 @@ pub fn keep_settings_provider<S: AsRef<str>>(
     let is_unchanged = name.is_empty()
         || name == settings_model.trim()
         || provider.eq_ignore_ascii_case("auto")
-        || ["auto", "list", "ls"].contains(&name.to_ascii_lowercase().as_str())
-        || is_provider_prefix(name, configured_providers, None)
+        || ["list", "ls"].contains(&name.to_ascii_lowercase().as_str())
         || split(name).is_some_and(|(prefix, tag)| {
             !(is_ollama_tag(prefix, tag, configured_providers) && is_local_or_custom(provider))
         });
@@ -704,9 +704,11 @@ mod tests {
             // Later steps explain or resolve these.
             ("ollama:qwen3:8b", "", ""),
             ("ollama:qwen3:8b", "list", "list"),
-            ("ollama:qwen3:8b", "anthropic", "anthropic"),
-            ("ollama:qwen3:8b", "lab", "lab"),
-            ("ollama:qwen3:8b", "AUTO", "AUTO"),
+            // A provider's name alone is a model name.
+            ("ollama:qwen3:8b", "qwen", "ollama:qwen"),
+            ("openai:gpt-5.5", "mistral", "openai:mistral"),
+            ("ollama:qwen3:8b", "lab", "ollama:lab"),
+            ("ollama:qwen3:8b", "AUTO", "ollama:AUTO"),
             // The settings name no provider, or the name is the one in use.
             ("gpt-5.5", "llama3:8b", "llama3:8b"),
             ("auto:gpt-4o", "gpt-4.1", "gpt-4.1"),

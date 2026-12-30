@@ -854,6 +854,8 @@ fn handle_model_failover_command(
                 app.config
                     .keep_settings_provider(Some(&app.current_model), name)
             };
+            // This explains a name such as `anthropic`, which the command does not take.
+            parse_failover_chain_for_providers(raw, &known_providers)?;
             let raw = raw.split(',').map(keep).collect::<Vec<_>>().join(",");
             let chain = parse_failover_chain_for_providers(&raw, &known_providers)?;
             if chain.is_empty() {
