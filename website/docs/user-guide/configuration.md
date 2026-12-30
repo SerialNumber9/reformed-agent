@@ -1122,44 +1122,21 @@ agent:
 
 ```yaml
 tts:
-  provider: "edge"              # "edge" | "elevenlabs" | "openai" | "minimax" | "mistral" | "gemini" | "xai" | "neutts"
-  speed: 1.0                    # Global speed multiplier (fallback for all providers)
-  edge:
-    voice: "en-US-AriaNeural"   # 322 voices, 74 languages
-    speed: 1.0                  # Speed multiplier (converted to rate percentage, e.g. 1.5 → +50%)
+  provider: elevenlabs         # elevenlabs, minimax, piper, openai or the name of your own command
+  speed: 1.0                   # 0.25 to 4.0, for openai and your own commands
+  use_gateway: false           # true sends all speech through the Nous Tool Gateway
   elevenlabs:
-    voice_id: "pNInz6obpgDQGcFmaJgB"
-    model_id: "eleven_multilingual_v2"
+    max_text_length: 10000     # longer text is cut off
   openai:
-    model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
-    speed: 1.0                  # Speed multiplier (clamped to 0.25–4.0 by the API)
-    base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
-  minimax:
-    speed: 1.0                  # Speech speed multiplier
-    # base_url: ""              # Optional: override for OpenAI-compatible TTS endpoints
-  mistral:
-    model: "voxtral-mini-tts-2603"
-    voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
-  gemini:
-    model: "gemini-2.5-flash-preview-tts"   # or gemini-2.5-pro-preview-tts
-    voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, etc.
-  xai:
-    voice_id: "eve"             # xAI TTS voice
-    language: "en"              # ISO 639-1
-    sample_rate: 24000
-    bit_rate: 128000            # MP3 bitrate
-    # base_url: "https://api.x.ai/v1"
-  neutts:
-    ref_audio: ''
-    ref_text: ''
-    model: neuphonic/neutts-air-q4-gguf
-    device: cpu
+    speed: 1.0                 # overrides tts.speed
+  providers:
+    my-voice:                  # choose it with provider: my-voice
+      command: "my-tts --in {input_path} --out {output_path}"
+      output_format: mp3       # mp3, wav, ogg or flac
+      timeout_seconds: 60
 ```
 
-This controls both the `text_to_speech` tool and spoken replies in voice mode (`/voice tts` in the CLI or messaging gateway).
-
-**Speed fallback hierarchy:** provider-specific speed (e.g. `tts.edge.speed`) → global `tts.speed` → `1.0` default. Set the global `tts.speed` to apply a uniform speed across all providers, or override per-provider for fine-grained control.
+This controls the `text_to_speech` tool. Voices are not set here: tell the agent which voice to use. Keys and other settings for each provider go in the `.env` file. See [Voice Mode](/user-guide/features/voice-mode#turn-text-into-speech).
 
 ## Display Settings
 
@@ -1272,17 +1249,7 @@ If you leave out `STT_PROVIDER`, Hermes uses the first service that has a key, i
 
 ## Voice Mode (CLI)
 
-```yaml
-voice:
-  record_key: "ctrl+b"         # Push-to-talk key inside the CLI
-  max_recording_seconds: 120    # Hard stop for long recordings
-  auto_tts: false               # Enable spoken replies automatically when /voice on
-  beep_enabled: true            # Play record start/stop beeps in CLI voice mode
-  silence_threshold: 200        # RMS threshold for speech detection
-  silence_duration: 3.0         # Seconds of silence before auto-stop
-```
-
-Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. See [Voice Mode](/user-guide/features/voice-mode) for end-to-end setup and platform-specific behavior.
+Microphone recording and spoken replies are not available in this version, so a `voice` section in `config.yaml` has no effect. See [Voice Mode](/user-guide/features/voice-mode) for what the agent can do with audio.
 
 ## Streaming
 

@@ -53,17 +53,17 @@ See [Browser Automation](/user-guide/features/browser) for setup and usage.
 
 ## Voice & TTS Providers
 
-Text-to-speech and speech-to-text providers:
+Text-to-speech providers:
 
-| Provider | Quality | Cost | API Key |
-||----------|---------|------|---------|
-|| **Edge TTS** (default) | Good | Free | None needed |
-|| **ElevenLabs** | Excellent | Paid | `ELEVENLABS_API_KEY` |
-|| **OpenAI TTS** | Good | Paid | `VOICE_TOOLS_OPENAI_KEY` |
-|| **MiniMax** | Good | Paid | `MINIMAX_API_KEY` |
-|| **NeuTTS** | Good | Free | None needed |
+| Provider | What it needs |
+|----------|---------------|
+| **ElevenLabs** (default when its key is set) | `ELEVENLABS_API_KEY` |
+| **MiniMax** | `MINIMAX_API_KEY` |
+| **Piper**, on your computer | The `piper` program and a voice model |
+| **OpenAI-compatible server** | The Tool Gateway, or `OPENAI_BASE_URL` and a key |
+| **Your own command** | An entry under `tts.providers` in `config.yaml` |
 
-Speech-to-text uses OpenAI, Groq or Mistral. There is no local speech model. Reformed Agent does not transcribe incoming voice messages from messaging platforms yet. See [Voice & TTS](/user-guide/features/tts) and [Voice Mode](/user-guide/features/voice-mode) for details.
+Speech-to-text uses OpenAI, Groq or Mistral. There is no local speech model. Reformed Agent does not transcribe incoming voice messages by itself. See [Voice Mode](/user-guide/features/voice-mode) for details.
 
 ## IDE & Editor Integration
 

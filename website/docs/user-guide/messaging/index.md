@@ -6,9 +6,9 @@ description: "Chat with Reformed Agent from DingTalk, IRC, ntfy, Telegram, WeCom
 
 # Messaging Gateway
 
-Chat with Reformed Agent from your messaging apps or your browser. The gateway is a single background process that connects to all your configured platforms, handles sessions, runs cron jobs, and delivers voice messages.
+Chat with Reformed Agent from your messaging apps or your browser. The gateway is a single background process that connects to all your configured platforms, handles sessions and runs cron jobs.
 
-For the full voice feature set — including CLI microphone mode, spoken replies in messaging, and Discord voice-channel conversations — see [Voice Mode](/user-guide/features/voice-mode) and [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
+To send audio files or use voice messages, see [Voice Mode](/user-guide/features/voice-mode). Live voice conversation is not available in this version.
 
 ## Which Platforms Can Receive
 
@@ -160,7 +160,7 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 | `/usage` | Show token usage for this session |
 | `/insights [days]` | Show usage insights and analytics |
 | `/reasoning [level\|show\|hide]` | Change reasoning effort or toggle reasoning display |
-| `/voice [on\|off\|tts\|join\|leave\|status]` | Control messaging voice replies and Discord voice-channel behavior |
+| `/voice` | Only prints a note about voice routes |
 | `/rollback [steps]` | Remove the last `steps` messages from session history (default 2) |
 | `/background <prompt>` | Run a prompt in a separate background session |
 | `/reload mcp`, `/reload skills` | Record an MCP reload request without reconnecting servers or rescan installed skills. Bare `/reload` now lists both commands in chat. Only the CLI and terminal UI reload the environment with bare `/reload`. |

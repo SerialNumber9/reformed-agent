@@ -192,30 +192,11 @@ Group chat IDs are negative numbers (e.g., `-1001234567890`). Your personal DM c
 
 ### Incoming Voice (Speech-to-Text)
 
-Reformed Agent does not transcribe incoming voice messages yet. A voice message without text reaches the agent as `[voice message]`, so send text instead. Upstream Hermes Agent transcribes them with one of these providers:
-
-- `local` uses `faster-whisper` on the machine running Hermes — no API key required
-- `groq` uses Groq Whisper and requires `GROQ_API_KEY`
-- `openai` uses OpenAI Whisper and requires `VOICE_TOOLS_OPENAI_KEY`
+Reformed Agent saves a voice message and tells the agent where the file is. It does not transcribe it by itself. See [Voice Mode](../features/voice-mode.md#incoming-voice-messages).
 
 ### Outgoing Voice (Text-to-Speech)
 
-When the agent generates audio via TTS, it's delivered as native Telegram **voice bubbles** — the round, inline-playable kind.
-
-- **OpenAI and ElevenLabs** produce Opus natively — no extra setup needed
-- **Edge TTS** (the default free provider) outputs MP3 and requires **ffmpeg** to convert to Opus:
-
-```bash
-# Ubuntu/Debian
-sudo apt install ffmpeg
-
-# macOS
-brew install ffmpeg
-```
-
-Without ffmpeg, Edge TTS audio is sent as a regular audio file (still playable, but uses the rectangular player instead of a voice bubble).
-
-Configure the TTS provider in your `config.yaml` under the `tts.provider` key.
+See [Send Speech to a Chat](../features/voice-mode.md#send-speech-to-a-chat).
 
 ## Group Chat Usage
 
@@ -703,8 +684,8 @@ Numeric YAML keys are automatically normalized to strings.
 | Bot not responding at all | Verify `TELEGRAM_BOT_TOKEN` is correct. Check `hermes gateway` logs for errors. |
 | Bot responds with "unauthorized" | Your user ID is not in `TELEGRAM_ALLOWED_USERS`. Double-check with @userinfobot. |
 | Bot ignores group messages | Privacy mode is likely on. Disable it (Step 3) or make the bot a group admin. **Remember to remove and re-add the bot after changing privacy.** |
-| Voice messages not transcribed | Expected for now: Reformed Agent does not transcribe incoming voice messages. Send text instead. |
-| Voice replies are files, not bubbles | Install `ffmpeg` (needed for Edge TTS Opus conversion). |
+| Voice messages not transcribed | Turn on the `transcription` tool. See [Voice Mode](../features/voice-mode.md). |
+| Voice replies are files, not bubbles | Telegram shows a voice message only for an OGG file with Opus audio. See [Send Speech to a Chat](../features/voice-mode.md#send-speech-to-a-chat). |
 | Bot token revoked/invalid | Generate a new token via `/revoke` then `/newbot` or `/token` in BotFather. Update your `.env` file. |
 | No messages arrive | Check that `platforms.telegram.polling` is not `false`. Webhook mode is not available. |
 
