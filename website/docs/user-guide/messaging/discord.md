@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a Discord bot"
 
 # Discord Setup
 
+:::warning Sending only
+The gateway does not receive Discord messages yet. It can send the agent's messages and the results of scheduled jobs to Discord, but you cannot chat with the agent from there. The parts of this page about how the bot replies, mentions, threads and commands do not apply yet.
+:::
+
 Hermes Agent integrates with Discord as a bot, letting you chat with your AI assistant through direct messages or server channels. The bot receives your messages, processes them through the Hermes Agent pipeline (including tool use, memory, and reasoning), and responds in real time. It supports text, voice messages, file attachments, and slash commands.
 
 Before setup, here's the part most people want to know: how Hermes behaves once it's in your server.

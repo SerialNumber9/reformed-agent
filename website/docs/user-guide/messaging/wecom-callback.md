@@ -8,8 +8,8 @@ Connect Hermes to WeCom (Enterprise WeChat) as a self-built enterprise applicati
 
 :::info WeCom Bot vs WeCom Callback
 Hermes supports two WeCom integration modes:
-- **[WeCom Bot](wecom.md)** — bot-style, connects via WebSocket. Simpler setup, works in group chats.
-- **WeCom Callback** (this page) — self-built app, receives encrypted XML callbacks. Shows as a first-class app in users' WeCom sidebar. Supports multi-corp routing.
+- **[WeCom](wecom.md)** — sends messages only. It needs no public address.
+- **WeCom Callback** (this page) — self-built app, receives encrypted XML callbacks. Shows as a first-class app in users' WeCom sidebar.
 :::
 
 ## How It Works
@@ -24,7 +24,6 @@ Hermes supports two WeCom integration modes:
 ## Prerequisites
 
 - A WeCom enterprise account with admin access
-- `aiohttp` and `httpx` Python packages (included in the default install)
 - A publicly reachable server for the callback URL (or a tunnel like ngrok)
 
 ## Setup
@@ -40,20 +39,21 @@ Hermes supports two WeCom integration modes:
    - Token: Generate a random token (WeCom provides one)
    - EncodingAESKey: Generate a key (WeCom provides one)
 
-### 2. Configure Environment Variables
+### 2. Configure Hermes
 
-Add to your `.env` file:
+Run `reformed gateway setup` and select WeCom callback, or add this to `config.yaml`. No environment variable sets these values:
 
-```bash
-WECOM_CALLBACK_CORP_ID=your-corp-id
-WECOM_CALLBACK_CORP_SECRET=your-corp-secret
-WECOM_CALLBACK_AGENT_ID=1000002
-WECOM_CALLBACK_TOKEN=your-callback-token
-WECOM_CALLBACK_ENCODING_AES_KEY=your-43-char-aes-key
-
-# Optional
-WECOM_CALLBACK_HOST=0.0.0.0
-WECOM_CALLBACK_PORT=8645
+```yaml
+platforms:
+  wecom_callback:
+    enabled: true
+    corp_id: "your-corp-id"
+    corp_secret: "your-corp-secret"
+    agent_id: "1000002"
+    token: "your-callback-token"
+    encoding_aes_key: "your-43-char-aes-key"
+    host: "0.0.0.0"   # default
+    port: 8645        # default
 ```
 
 ### 3. Start the Gateway
@@ -68,7 +68,7 @@ The callback adapter starts an HTTP server on the configured port. WeCom will ve
 
 ## Configuration Reference
 
-Set these in `config.yaml` under `platforms.wecom_callback.extra`, or use environment variables:
+Set these in `config.yaml` under `platforms.wecom_callback`:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -80,34 +80,11 @@ Set these in `config.yaml` under `platforms.wecom_callback.extra`, or use enviro
 | `host` | `0.0.0.0` | Bind address for the HTTP callback server |
 | `port` | `8645` | Port for the HTTP callback server |
 | `path` | `/wecom/callback` | URL path for the callback endpoint |
+| `app_name` | `default` | Name of the app |
 
-## Multi-App Routing
+## 1 App for Each Gateway
 
-For enterprises running multiple self-built apps (e.g., across different departments or subsidiaries), configure the `apps` list in `config.yaml`:
-
-```yaml
-platforms:
-  wecom_callback:
-    enabled: true
-    extra:
-      host: "0.0.0.0"
-      port: 8645
-      apps:
-        - name: "dept-a"
-          corp_id: "ww_corp_a"
-          corp_secret: "secret-a"
-          agent_id: "1000002"
-          token: "token-a"
-          encoding_aes_key: "key-a-43-chars..."
-        - name: "dept-b"
-          corp_id: "ww_corp_b"
-          corp_secret: "secret-b"
-          agent_id: "1000003"
-          token: "token-b"
-          encoding_aes_key: "key-b-43-chars..."
-```
-
-Users are scoped by `corp_id:user_id` to prevent cross-corp collisions. When a user sends a message, the adapter records which app (corp) they belong to and routes replies through the correct app's access token.
+A gateway serves 1 self-built app. It does not read a list of apps. To serve a second app, run another gateway with its own [profile](/user-guide/profiles) and a different `port`.
 
 ## Access Control
 
@@ -127,7 +104,7 @@ platforms:
 
 Put these keys directly under `platforms.wecom_callback`, not under `extra`. With no allowed users or chats, group messages are ignored and the gateway logs a warning once. A chat ID in `group_allowed_chats` needs the Corp ID in front, as in `ww_corp_a:chat-id`.
 
-The gateway does not read `WECOM_CALLBACK_ALLOWED_USERS` or `WECOM_CALLBACK_ALLOW_ALL_USERS`.
+No environment variable sets these lists.
 
 ## Endpoints
 
@@ -137,7 +114,6 @@ The adapter exposes:
 |--------|------|---------|
 | GET | `/wecom/callback` | URL verification handshake (WeCom sends this during setup) |
 | POST | `/wecom/callback` | Encrypted message callback (WeCom sends user messages here) |
-| GET | `/health` | Health check — returns `{"status": "ok"}` |
 
 ## Encryption
 

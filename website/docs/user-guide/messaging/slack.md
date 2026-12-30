@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a Slack bot using Socket Mode"
 
 # Slack Setup
 
+:::warning Sending only
+The gateway does not receive Slack messages yet. It can send the agent's messages and the results of scheduled jobs to Slack, but you cannot chat with the agent from there. The parts of this page about how the bot replies, mentions, threads and commands do not apply yet.
+:::
+
 Connect Hermes Agent to Slack as a bot using Socket Mode. Socket Mode uses WebSockets instead of
 public HTTP endpoints, so your Hermes instance doesn't need to be publicly accessible — it works
 behind firewalls, on your laptop, or on a private server.
@@ -370,7 +374,7 @@ Set this to `true` in busy workspaces where Slack's default "the bot remembers t
 :::
 
 :::info
-Slack supports both patterns: `@mention` required to start a conversation by default, but you can opt specific channels out via `SLACK_FREE_RESPONSE_CHANNELS` (comma-separated channel IDs) or `slack.free_response_channels` in `config.yaml`. Once the bot has an active session in a thread, subsequent thread replies do not require a mention. In DMs the bot always responds without needing a mention.
+Slack supports both patterns: `@mention` required to start a conversation by default, but you can opt specific channels out with `slack.free_response_channels` in `config.yaml`. Once the bot has an active session in a thread, subsequent thread replies do not require a mention. In DMs the bot always responds without needing a mention.
 :::
 
 ### Unauthorized User Handling

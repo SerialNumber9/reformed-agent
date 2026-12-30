@@ -113,7 +113,7 @@ Pairing state is persisted in `gateway/pairing.py` and survives restarts.
 All slash commands in the gateway flow through the same resolution pipeline:
 
 1. `resolve_command()` from `hermes_cli/commands.py` maps input to canonical name (handles aliases, prefix matching)
-2. The canonical name is checked against `GATEWAY_KNOWN_COMMANDS`
+2. The name is looked up by `canonical_command_name` in `crates/hermes-gateway/src/commands.rs`
 3. Handler in `_handle_message()` dispatches based on canonical name
 4. Some commands are gated on config (`gateway_config_gate` on `CommandDef`)
 

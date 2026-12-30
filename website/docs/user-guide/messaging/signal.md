@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a Signal messenger bot via signal-cli daemo
 
 # Signal Setup
 
+:::warning Sending only
+The gateway does not receive Signal messages yet. It can send the agent's messages and the results of scheduled jobs to Signal, but you cannot chat with the agent from there. The parts of this page about how the bot replies, mentions, threads and commands do not apply yet.
+:::
+
 Hermes connects to Signal through the [signal-cli](https://github.com/AsamK/signal-cli) daemon running in HTTP mode. The adapter streams messages in real-time via SSE (Server-Sent Events) and sends responses via JSON-RPC.
 
 Signal is the most privacy-focused mainstream messenger — end-to-end encrypted by default, open-source protocol, minimal metadata collection. This makes it ideal for security-sensitive agent workflows.
