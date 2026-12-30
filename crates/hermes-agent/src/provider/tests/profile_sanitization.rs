@@ -2,6 +2,33 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
+fn luna_default_chat_supports_tools_and_output_limits() {
+    let provider = OpenAiProvider::new("fixture").inner;
+    assert_eq!(provider.model, "gpt-6-luna");
+    let tools = [ToolSchema::new(
+        "read",
+        "Read",
+        hermes_core::JsonSchema::new("object"),
+    )];
+    for stream in [false, true] {
+        let body = provider.chat_request_body(ChatRequestParams {
+            messages: &[],
+            tools: &tools,
+            max_tokens: Some(16),
+            temperature: Some(0.1),
+            effective_model: &provider.model,
+            extra_body: None,
+            stream,
+        });
+        assert_eq!(body["model"], "gpt-6-luna");
+        assert_eq!(body["tools"][0]["function"]["name"], "read");
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["max_completion_tokens"], 16);
+        assert!(body.get("max_tokens").is_none());
+    }
+}
+
+#[test]
 fn test_format_tools_for_openai_api_shape() {
     let tools = vec![ToolSchema::new(
         "read_file",

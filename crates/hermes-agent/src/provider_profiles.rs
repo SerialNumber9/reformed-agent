@@ -835,6 +835,7 @@ pub fn apply_profile_to_body(
     base_url: &str,
     extra_body: Option<&Value>,
 ) {
+    hermes_core::model_capabilities::apply_luna_chat_settings(body);
     let Some(profile) = profile.and_then(canonical_provider_profile_id) else {
         return;
     };

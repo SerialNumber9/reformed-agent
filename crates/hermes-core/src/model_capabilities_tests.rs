@@ -6,6 +6,28 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
+fn luna_default_keeps_explicit_settings_and_other_models() {
+    let mut body = serde_json::json!({
+        "model": "openai/gpt-6-luna", "reasoning_effort": "high",
+        "max_tokens": 32, "max_completion_tokens": 64, "temperature": 0.1, "top_p": 0.5,
+    });
+    apply_luna_chat_settings(&mut body);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(body["max_completion_tokens"], 64);
+    assert!(body.get("temperature").is_none());
+    assert!(body.get("top_p").is_none());
+    assert!(body.get("max_tokens").is_none());
+    for model in ["gpt-4o", "other/gpt-6-luna", "gpt-6-luna-custom"] {
+        let mut body = serde_json::json!({"model": model, "max_tokens": 16});
+        let original = body.clone();
+        apply_luna_chat_settings(&mut body);
+        assert_eq!(body, original);
+    }
+    let entry = lookup_model_capability("openai/gpt-6-luna").unwrap();
+    assert!(entry.supports_tools && entry.modalities.contains(&Modality::Image));
+}
+
+#[test]
 fn canonical_ids_and_aliases_are_globally_unique() {
     let mut seen = BTreeSet::new();
     for e in MODEL_CAPABILITIES {
