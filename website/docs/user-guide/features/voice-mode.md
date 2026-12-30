@@ -12,7 +12,7 @@ The agent can do 2 things with audio, each through a tool:
 
 | Tool | What it does | Where it is on by default |
 |------|--------------|---------------------------|
-| `text_to_speech` | Turns text into an audio file | Chat platforms and scheduled jobs |
+| `text_to_speech` | Turns text into an audio file | Chat platforms, scheduled jobs, editors and clients of `reformed mcp serve` |
 | `transcription` | Turns an audio file into text | Nowhere, except to clients of `reformed mcp serve` |
 
 `tts_premium` also makes speech, with ElevenLabs only. Turn it off separately.
@@ -60,7 +60,8 @@ ELEVENLABS_API_KEY=your-key
 MINIMAX_API_KEY=your-key
 
 # Transcription
-VOICE_TOOLS_OPENAI_KEY=your-key   # or HERMES_OPENAI_API_KEY, or OPENAI_API_KEY
+# For OpenAI. HERMES_OPENAI_API_KEY and OPENAI_API_KEY work too.
+VOICE_TOOLS_OPENAI_KEY=your-key
 GROQ_API_KEY=your-key
 MISTRAL_API_KEY=your-key
 ```
@@ -120,8 +121,10 @@ The tool recognises WAV, MP3, M4A, WebM, OGG and FLAC. Convert other formats fir
 To choose the service or model, add these to `~/.reformed-agent/.env`:
 
 ```bash
-STT_PROVIDER=groq                        # openai, groq or mistral
-STT_OPENAI_MODEL=whisper-1               # the defaults
+# openai, groq or mistral
+STT_PROVIDER=groq
+# These models are the defaults.
+STT_OPENAI_MODEL=whisper-1
 STT_GROQ_MODEL=whisper-large-v3-turbo
 STT_MISTRAL_MODEL=voxtral-mini-latest
 ```

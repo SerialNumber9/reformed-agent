@@ -67,8 +67,6 @@ any|USE_DB_AUTHENTICATION|Setting of a self-hosted Firecrawl server.
 any|VAR_NAME|Placeholder for any environment variable.
 any|VNC_BIND|Setting of the Camofox browser container.
 any|VNC_RESOLUTION|Setting of the Camofox browser container.
-any|VOLCENGINE_ACCESS_TOKEN|Setting of the doubao-speech command.
-any|VOLCENGINE_APP_ID|Setting of the doubao-speech command.
 any|WEATHER_API_KEY|Example key in the plugin guide.
 any|WECOM_CALLBACK_CORP_SECRET|Example name: config.yaml reads it only through ${WECOM_CALLBACK_CORP_SECRET}.
 any|WECOM_CALLBACK_ENCODING_AES_KEY|Example name: config.yaml reads it only through ${WECOM_CALLBACK_ENCODING_AES_KEY}.

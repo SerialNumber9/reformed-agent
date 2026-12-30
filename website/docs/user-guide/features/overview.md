@@ -30,7 +30,7 @@ Hermes Agent includes a rich set of capabilities that extend far beyond basic ch
 - **[Browser Automation](browser.md)** — Full browser automation with multiple backends: Browserbase cloud, Browser Use cloud, local Chrome via CDP, or local Chromium. Navigate websites, fill forms, and extract information.
 - **[Vision and pictures](vision.md)**: Ask the agent to look at a picture. Give it a file with `/image <path>`, or send a photo on Telegram or Weixin.
 - **[Image Generation](image-generation.md)** — Generate images from text prompts using FAL.ai. Nine models supported (FLUX 2 Klein/Pro, GPT-Image 1.5/2, Nano Banana Pro, Ideogram V3, Recraft V4 Pro, Qwen, Z-Image Turbo); pick one via `hermes tools`.
-- **[Text-to-Speech](voice-mode.md#turn-text-into-speech)** — Text-to-speech output with ElevenLabs, MiniMax, Piper on your computer, an OpenAI-compatible gateway or your own command.
+- **[Text-to-Speech](tts.md)** — Text-to-speech output with ElevenLabs, MiniMax, Piper on your computer, an OpenAI-compatible gateway or your own command.
 
 ## Integrations
 

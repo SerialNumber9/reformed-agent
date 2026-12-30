@@ -196,11 +196,12 @@ Add the following to your `~/.hermes/.env` file:
 # Required
 SLACK_BOT_TOKEN=xoxb-your-bot-token-here
 SLACK_APP_TOKEN=xapp-your-app-token-here
-SLACK_ALLOWED_USERS=U01ABC2DEF3              # Comma-separated Member IDs
+# Comma-separated Member IDs
+SLACK_ALLOWED_USERS=U01ABC2DEF3
 
-# Optional
-SLACK_HOME_CHANNEL=C01234567890              # Default channel for cron/scheduled messages
-SLACK_HOME_CHANNEL_NAME=general              # Human-readable name for the home channel (optional)
+# Optional: the default channel for scheduled messages, and its name
+SLACK_HOME_CHANNEL=C01234567890
+SLACK_HOME_CHANNEL_NAME=general
 ```
 
 Or run the interactive setup:

@@ -108,11 +108,14 @@ SIGNAL_HTTP_URL=http://127.0.0.1:8080
 SIGNAL_ACCOUNT=+1234567890
 
 # Security (recommended)
-SIGNAL_ALLOWED_USERS=+1234567890,+0987654321    # Comma-separated E.164 numbers or UUIDs
+# Comma-separated E.164 numbers or UUIDs
+SIGNAL_ALLOWED_USERS=+1234567890,+0987654321
 
 # Optional
-SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2     # Enable groups (omit to disable, * for all)
-SIGNAL_HOME_CHANNEL=+1234567890                  # Default delivery target for cron jobs
+# Enable groups (omit to disable, * for all)
+SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2
+# Default delivery target for cron jobs
+SIGNAL_HOME_CHANNEL=+1234567890
 ```
 
 Then start the gateway:

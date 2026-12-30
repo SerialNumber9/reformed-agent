@@ -17,8 +17,10 @@ Follow [Telegram Setup](../user-guide/messaging/telegram.md) and check that the 
 Add to `~/.reformed-agent/.env` one key for transcription and one for speech:
 
 ```bash
-GROQ_API_KEY=your-key         # transcription
-ELEVENLABS_API_KEY=your-key   # speech
+# Transcription
+GROQ_API_KEY=your-key
+# Speech
+ELEVENLABS_API_KEY=your-key
 ```
 
 [API Keys](../user-guide/features/voice-mode.md#api-keys) lists the other services.

@@ -1234,11 +1234,13 @@ The gateway ignores `privacy.redact_pii`. User IDs, phone numbers and chat IDs m
 
 ## Speech-to-Text (STT)
 
-Reformed Agent sends audio to OpenAI, Groq or Mistral. It has no local speech model, and it does not read an `stt` section in `config.yaml`. Set these in the `.env` file in the agent's home folder, with the [key for the service](/user-guide/features/tts#voice-message-transcription-stt):
+Reformed Agent sends audio to OpenAI, Groq or Mistral. It has no local speech model, and it does not read an `stt` section in `config.yaml`. Set these in the `.env` file in the agent's home folder, with the [key for the service](/user-guide/features/voice-mode#api-keys):
 
 ```bash
-STT_PROVIDER=openai           # openai, groq or mistral
-STT_OPENAI_MODEL=whisper-1    # or gpt-4o-mini-transcribe, gpt-4o-transcribe
+# openai, groq or mistral
+STT_PROVIDER=openai
+# Or gpt-4o-mini-transcribe, gpt-4o-transcribe
+STT_OPENAI_MODEL=whisper-1
 STT_GROQ_MODEL=whisper-large-v3-turbo
 STT_MISTRAL_MODEL=voxtral-mini-latest
 STT_OPENAI_BASE_URL=https://api.openai.com/v1

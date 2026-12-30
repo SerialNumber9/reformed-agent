@@ -100,7 +100,8 @@ Add the following to `~/.hermes/.env`:
 
 ```bash
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
-TELEGRAM_ALLOWED_USERS=123456789    # Comma-separated for multiple users
+# Comma-separated for multiple users
+TELEGRAM_ALLOWED_USERS=123456789
 ```
 
 ### Start the Gateway
