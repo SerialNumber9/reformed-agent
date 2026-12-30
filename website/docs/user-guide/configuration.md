@@ -873,7 +873,7 @@ auxiliary:
   # Image analysis (vision_analyze tool + browser screenshots)
   vision:
     provider: "auto"           # "auto", "openrouter", "nous", "codex", "main", etc.
-    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-2.5-flash"
+    model: ""                  # e.g. "openai/gpt-6-luna", "google/gemini-2.5-flash"
     base_url: ""               # Custom OpenAI-compatible endpoint (overrides provider)
     api_key: ""                # API key for base_url (falls back to OPENAI_API_KEY)
     timeout: 120               # seconds — LLM API call timeout; vision payloads need generous timeout
@@ -998,18 +998,18 @@ The shape mirrors what OpenRouter accepts in the chat completions request body. 
 
 ### Changing the Vision Model
 
-To use GPT-4o instead of Gemini Flash for image analysis:
+To use GPT-6 Luna instead of Gemini Flash for image analysis:
 
 ```yaml
 auxiliary:
   vision:
-    model: "openai/gpt-4o"
+    model: "openai/gpt-6-luna"
 ```
 
 Or via environment variable (in `~/.hermes/.env`):
 
 ```bash
-AUXILIARY_VISION_MODEL=openai/gpt-4o
+AUXILIARY_VISION_MODEL=openai/gpt-6-luna
 ```
 
 ### Provider Options
@@ -1019,7 +1019,7 @@ These options apply to **auxiliary task configs** (`auxiliary:`, `compression:`,
 | Provider | Description | Requirements |
 |----------|-------------|-------------|
 | `"auto"` | Best available (default). Vision tries OpenRouter → Nous → Codex. | — |
-| `"openrouter"` | Force OpenRouter — routes to any model (Gemini, GPT-4o, Claude, etc.) | `OPENROUTER_API_KEY` |
+| `"openrouter"` | Force OpenRouter — routes to any model (Gemini, GPT-5.5, Claude, etc.) | `OPENROUTER_API_KEY` |
 | `"nous"` | Force Nous Portal | `hermes auth` |
 | `"codex"` | Force Codex OAuth (ChatGPT account). Supports vision (gpt-5.3-codex). | `hermes model` → Codex |
 | `"minimax-oauth"` | Force MiniMax OAuth (browser login, no API key). Uses MiniMax-M2.7-highspeed for auxiliary tasks. | `hermes model` → MiniMax (OAuth) |
@@ -1066,7 +1066,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "openrouter"
-    model: "openai/gpt-4o"      # or "google/gemini-2.5-flash", etc.
+    model: "openai/gpt-6-luna" # or "google/gemini-2.5-flash", etc.
 ```
 
 **Using Codex OAuth** (ChatGPT Pro/Plus account — no API key needed):
